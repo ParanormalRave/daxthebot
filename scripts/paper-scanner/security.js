@@ -51,7 +51,53 @@ function addAddress(addressSet, value) {
   }
 }
 
-// Collect pool, AMM and LP account addresses from report.markets when exclusion is enabled
+// Add every address found in a RugCheck collection (string, array or address-keyed map)
+function addAddressCollection(addressSet, collection) {
+  if (isNonEmptyString(collection)) {
+    addAddress(addressSet, collection);
+    return;
+  }
+  if (Array.isArray(collection)) {
+    for (const item of collection) {
+      if (isNonEmptyString(item)) {
+        addAddress(addressSet, item);
+        continue;
+      }
+      if (!isObject(item)) continue;
+      addAddress(addressSet, item.address);
+      addAddress(addressSet, item.pubkey);
+      addAddress(addressSet, item.owner);
+      addAddress(addressSet, item.account);
+    }
+    return;
+  }
+  if (!isObject(collection)) return;
+  for (const [key, value] of Object.entries(collection)) {
+    addAddress(addressSet, key);
+    if (!isObject(value)) continue;
+    addAddress(addressSet, value.address);
+    addAddress(addressSet, value.pubkey);
+    addAddress(addressSet, value.owner);
+    addAddress(addressSet, value.account);
+  }
+}
+
+// Add knownAccount addresses whose type is LOCKER or AMM
+function addKnownAccountAddresses(addressSet, knownAccounts) {
+  if (!isObject(knownAccounts)) return;
+  for (const [key, value] of Object.entries(knownAccounts)) {
+    if (!isObject(value) || typeof value.type !== 'string') continue;
+    const type = value.type.trim().toUpperCase();
+    if (type !== 'LOCKER' && type !== 'AMM') continue;
+    addAddress(addressSet, key);
+    addAddress(addressSet, value.address);
+    addAddress(addressSet, value.pubkey);
+    addAddress(addressSet, value.owner);
+    addAddress(addressSet, value.account);
+  }
+}
+
+// Collect market, locker, locker-owner and LOCKER/AMM account addresses when exclusion is enabled
 function collectExcludedAddresses(report, config) {
   if (config?.security?.excludePoolAndAmmAccountsFromHolders !== true) return new Set();
   const addresses = new Set();
@@ -78,6 +124,9 @@ function collectExcludedAddresses(report, config) {
       addAddress(addresses, market.lp.quoteMint);
     }
   }
+  addAddressCollection(addresses, report.lockers);
+  addAddressCollection(addresses, report.lockerOwners);
+  addKnownAccountAddresses(addresses, report.knownAccounts);
   return addresses;
 }
 
