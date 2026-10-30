@@ -4,8 +4,8 @@
 A PAPER-trading Solana memecoin scanner for the Dax Telegram bot. $5 virtual account, no wallets or keys, no real money. Code is in scripts/paper-scanner/. Rules are in scripts/paper-scanner/SPEC.md (binding; later lines override earlier ones). Settings are in data/paper-scanner/config.json (frozen and fingerprinted; copy in scripts/paper-scanner/config.frozen-v1.json). Branch: paper-scanner. Models write code through OpenCode; a reviewer writes tests, reads every file and teaches the owner.
 
 ## State
-Done and committed: util, config, state, logger, filters, paperEngine (locked), selftest (21 scenarios, locked), security (locked). http (locked). discovery (locked). watchlist (locked).
-Next, one module per turn: summarize, summarize-cli, dryConfig, alerts (optional, can be skipped; if skipped main.js writes outbox.txt as NONE), main. Then an end-to-end test with fake fetch and a fake clock, then the gates: selftest, --dry-config, --once, e2e, a 1-hour supervised run on the VPS, then the real run (3 to 7 days or 50 trades), summarize, verdict.
+Done and committed: util, config, state, logger, filters, paperEngine (locked), selftest (21 scenarios, locked), security (locked). http (locked). discovery (locked). watchlist (locked). summarize (locked).
+Next, one module per turn: summarize-cli, dryConfig, alerts (optional, can be skipped; if skipped main.js writes outbox.txt as NONE), main. Then an end-to-end test with fake fetch and a fake clock, then the gates: selftest, --dry-config, --once, e2e, a 1-hour supervised run on the VPS, then the real run (3 to 7 days or 50 trades), summarize, verdict.
 
 ## Decisions worth remembering
 - tradeSizeUsd 1.7, minSolGasBufferUsd 0.6, balance floor 3.0, minTradesForVerdict 30 (fewer = INCONCLUSIVE, never PASS).
