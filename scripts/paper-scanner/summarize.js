@@ -18,18 +18,12 @@ function rowType(row) {
   return '';
 }
 
-// Classify one JSONL row by its most specific marker
-function classifyRow(row) {
+// Classify one observations-log row by its event marker (the file decides it is an observation)
+function classifyObservationRow(row) {
   const type = rowType(row);
   if (type.includes('security')) return 'security';
   if (type.includes('rejection') || type.includes('reject')) return 'rejection';
-  if (type.includes('trade') || type.includes('exit')) return 'trade';
-  if (isNonEmptyString(row.exitReason)) return 'trade';
-  if (type.includes('snapshot')) return 'snapshot';
-  if ('isMissing' in row || 'forwardReturnFromDiscoveryPct' in row) return 'snapshot';
-  if (type.includes('observation')) return 'observation';
-  if ('discoverySource' in row || 'tracked' in row) return 'observation';
-  return 'other';
+  return 'observation';
 }
 
 // Stream one JSONL file and yield parsed object rows, counting bad lines
@@ -73,7 +67,7 @@ export async function readJsonl(filePath) {
   };
 }
 
-// Return the PnL of a closed trade row, or null
+// Return the PnL of one trade fill row, or null
 function tradePnl(row) {
   return numOrNull(row.pnlUsd ?? row.pnl ?? row.realizedPnlUsd);
 }
@@ -81,6 +75,63 @@ function tradePnl(row) {
 // Return the exit reason of a trade row, or null
 function tradeReason(row) {
   return isNonEmptyString(row.exitReason) ? row.exitReason.trim() : null;
+}
+
+// Return the trade event of a row ('entry', 'partial_exit', 'exit') or an empty string
+function tradeEvent(row) {
+  const type = rowType(row);
+  if (type === 'entry' || type === 'partial_exit' || type === 'exit') return type;
+  if (isNonEmptyString(row.exitReason)) return 'exit';
+  return '';
+}
+
+// Return the position key of a trade row
+function positionKey(row) {
+  if (isNonEmptyString(row.positionId)) return row.positionId.trim();
+  const mint = isNonEmptyString(row.mint) ? row.mint.trim() : null;
+  if (mint === null) return 'unknown';
+  const entryAtMs = numOrNull(row.entryAtMs);
+  return entryAtMs === null ? mint : `${mint}:${entryAtMs}`;
+}
+
+// Group trade rows into positions keyed by positionId
+function groupPositions(trades) {
+  const positions = new Map();
+  for (const row of trades) {
+    const key = positionKey(row);
+    let position = positions.get(key);
+    if (!position) {
+      position = {
+        positionId: key,
+        mint: null,
+        discoverySource: null,
+        dexId: null,
+        exitReason: null,
+        pnlUsd: 0,
+        pnlKnown: true,
+        hasExit: false,
+      };
+      positions.set(key, position);
+    }
+    if (position.mint === null && isNonEmptyString(row.mint)) position.mint = row.mint.trim();
+    if (position.discoverySource === null && isNonEmptyString(row.discoverySource)) {
+      position.discoverySource = row.discoverySource.trim();
+    }
+    if (position.dexId === null && isNonEmptyString(row.dexId)) position.dexId = row.dexId.trim();
+    const event = tradeEvent(row);
+    if (event === 'entry') continue;
+    if (event === 'exit') {
+      position.hasExit = true;
+      const reason = tradeReason(row);
+      if (reason !== null) position.exitReason = reason;
+    }
+    if (event === 'partial_exit' || event === 'exit') {
+      const pnl = tradePnl(row);
+      if (pnl === null) position.pnlKnown = false;
+      else position.pnlUsd += pnl;
+    }
+  }
+  return [...positions.values()];
 }
 
 // Return the median of a numeric list, or null
@@ -99,16 +150,16 @@ function percentile90(values) {
   return sorted[index];
 }
 
-// Group rows by a key and accumulate count, wins, losses and PnL
-function groupTrades(trades, keyOf) {
+// Group closed positions by a key and accumulate count, wins, losses and PnL
+function groupTrades(positions, keyOf) {
   const groups = {};
-  for (const trade of trades) {
-    const key = keyOf(trade) ?? 'unknown';
+  for (const position of positions) {
+    const key = keyOf(position) ?? 'unknown';
     if (!isObject(groups[key])) groups[key] = { trades: 0, wins: 0, losses: 0, pnlUsd: 0 };
     groups[key].trades += 1;
-    if (trade.pnlUsd !== null && trade.pnlUsd > 0) groups[key].wins += 1;
-    if (trade.pnlUsd !== null && trade.pnlUsd < 0) groups[key].losses += 1;
-    if (trade.pnlUsd !== null) groups[key].pnlUsd += trade.pnlUsd;
+    if (position.pnlUsd !== null && position.pnlUsd > 0) groups[key].wins += 1;
+    if (position.pnlUsd !== null && position.pnlUsd < 0) groups[key].losses += 1;
+    if (position.pnlUsd !== null) groups[key].pnlUsd += position.pnlUsd;
   }
   return groups;
 }
@@ -134,39 +185,70 @@ function equityStats(equityCurve) {
   };
 }
 
-// Track per-mint price paths and record +100% before -28% outcomes
-function tokenOutcomes(snapshots) {
+// Return the take-profit and hard-stop price multipliers from config.exits
+function outcomeMultipliers(exits) {
+  const gain = numOrNull(exits?.takeProfit1?.gainPercent);
+  const stop = numOrNull(exits?.hardStopPercent);
+  return {
+    up: gain === null ? null : 1 + gain / 100,
+    down: stop === null ? null : 1 + stop / 100,
+  };
+}
+
+// Create an accumulator of per-mint first price and +take-profit / -hard-stop outcome
+function createOutcomeTracker(upMultiplier, downMultiplier) {
   const state = new Map();
-  for (const row of snapshots) {
-    const mint = isNonEmptyString(row.mint) ? row.mint.trim() : null;
-    const price = numOrNull(row.priceUsd);
-    if (mint === null || price === null || price <= 0) continue;
-    let entry = state.get(mint);
+  const add = (row) => {
+    const mint = isNonEmptyString(row?.mint) ? row.mint.trim() : null;
+    const price = numOrNull(row?.priceUsd);
+    if (mint === null || price === null || price <= 0) return;
+    const entry = state.get(mint);
     if (!entry) {
-      entry = { firstPrice: price, outcome: 'NEITHER' };
-      state.set(mint, entry);
-      continue;
+      state.set(mint, { firstPrice: price, outcome: 'NEITHER' });
+      return;
     }
-    if (entry.outcome !== 'NEITHER') continue;
-    if (price >= entry.firstPrice * 2) {
+    if (entry.outcome !== 'NEITHER') return;
+    if (upMultiplier !== null && price >= entry.firstPrice * upMultiplier) {
       entry.outcome = 'UP_FIRST';
-    } else if (price <= entry.firstPrice * 0.72) {
+    } else if (downMultiplier !== null && price <= entry.firstPrice * downMultiplier) {
       entry.outcome = 'DOWN_FIRST';
     }
+  };
+  const result = () => {
+    const tokens = {};
+    let upFirst = 0;
+    let downFirst = 0;
+    for (const [mint, entry] of state.entries()) {
+      tokens[mint] = entry.outcome;
+      if (entry.outcome === 'UP_FIRST') upFirst += 1;
+      if (entry.outcome === 'DOWN_FIRST') downFirst += 1;
+    }
+    return { tokens, upFirst, downFirst, observedTokens: state.size };
+  };
+  return { add, result };
+}
+
+// Compute per-mint +take-profit / -hard-stop outcomes from snapshot rows
+function tokenOutcomes(snapshots, upMultiplier, downMultiplier) {
+  const tracker = createOutcomeTracker(upMultiplier, downMultiplier);
+  for (const row of snapshots) tracker.add(row);
+  return tracker.result();
+}
+
+// Copy a map of numeric counts with trimmed keys, or null when absent
+function numericCounts(source) {
+  if (!isObject(source)) return null;
+  const counts = {};
+  for (const [key, value] of Object.entries(source)) {
+    const numeric = numOrNull(value);
+    if (numeric === null) continue;
+    counts[key.trim()] = numeric;
   }
-  const tokens = {};
-  let upFirst = 0;
-  let downFirst = 0;
-  for (const [mint, entry] of state.entries()) {
-    tokens[mint] = entry.outcome;
-    if (entry.outcome === 'UP_FIRST') upFirst += 1;
-    if (entry.outcome === 'DOWN_FIRST') downFirst += 1;
-  }
-  return { tokens, upFirst, downFirst, observedTokens: state.size };
+  return counts;
 }
 
 // Build the descriptive funnel counters by discovery source and dexId
-function buildFunnel(observations, trades, securityRows, state) {
+function buildFunnel(observations, trades, securityRows, state, candidateRows = []) {
   const stages = [
     'discovered',
     'tracked',
@@ -196,19 +278,53 @@ function buildFunnel(observations, trades, securityRows, state) {
     ensure(bySource, keys.source)[stage] += 1;
     ensure(byDexId, keys.dexId)[stage] += 1;
   };
+  const mintOf = (row) => (isNonEmptyString(row.mint) ? row.mint.trim() : null);
+  const bumpChecked = (row) => {
+    bumpStage(row, 'securityChecked');
+    bumpStage(row, 'entryFilterPassed');
+  };
 
   for (const row of observations) {
     bumpStage(row, 'discovered');
     if (row.tracked === true) bumpStage(row, 'tracked');
     if (row.tracked === false && row.reason === 'below_min_reserve') bumpStage(row, 'droppedBelowReserveFloor');
   }
+
+  const countedMints = new Set();
+  const latestByMint = new Map();
+  let anonymous = 0;
+  for (const row of candidateRows) {
+    const mint = mintOf(row);
+    const key = mint ?? `anonymous:${anonymous++}`;
+    latestByMint.set(key, { row, mint });
+  }
+  for (const { row, mint } of latestByMint.values()) {
+    const status = isNonEmptyString(row.securityStatus) ? row.securityStatus.trim().toLowerCase() : '';
+    if (status !== 'passed' && status !== 'rejected' && status !== 'unavailable') continue;
+    bumpChecked(row);
+    if (status === 'passed') bumpStage(row, 'securityPassed');
+    if (status === 'unavailable') bumpStage(row, 'securityUnavailable');
+    if (mint !== null) countedMints.add(mint);
+  }
+
+  const legacyByMint = new Map();
+  anonymous = 0;
   for (const row of securityRows) {
-    bumpStage(row, 'securityChecked');
+    const mint = mintOf(row);
+    if (mint !== null && countedMints.has(mint)) continue;
+    const key = mint ?? `anonymous:${anonymous++}`;
+    if (legacyByMint.has(key)) continue;
+    legacyByMint.set(key, row);
+  }
+  for (const row of legacyByMint.values()) {
+    bumpChecked(row);
     if (row.unavailable === true) bumpStage(row, 'securityUnavailable');
     else if (row.passed === true) bumpStage(row, 'securityPassed');
-    if (row.passed === true) bumpStage(row, 'entryFilterPassed');
   }
-  for (const trade of trades) bumpStage(trade, 'positionOpened');
+
+  for (const trade of trades) {
+    if (tradeEvent(trade) === 'entry') bumpStage(trade, 'positionOpened');
+  }
   if (isObject(state?.watchlist)) {
     for (const entry of Object.values(state.watchlist)) {
       if (isObject(entry?.ammPair)) bumpStage(entry, 'graduatedToAmmPair');
@@ -231,54 +347,68 @@ export function buildMetrics(input = {}) {
   const securityRows = Array.isArray(input.securityRows) ? input.securityRows : [];
   const state = isObject(input.state) ? input.state : {};
 
-  const closed = trades
-    .map((row) => ({
-      mint: isNonEmptyString(row.mint) ? row.mint.trim() : null,
-      discoverySource: isNonEmptyString(row.discoverySource) ? row.discoverySource.trim() : null,
-      dexId: isNonEmptyString(row.dexId) ? row.dexId.trim() : null,
-      exitReason: tradeReason(row),
-      pnlUsd: tradePnl(row),
-    }))
-    .filter((row) => row.exitReason !== null);
+  const closed = groupPositions(trades)
+    .filter((position) => position.hasExit)
+    .map((position) => ({
+      positionId: position.positionId,
+      mint: position.mint,
+      discoverySource: position.discoverySource,
+      dexId: position.dexId,
+      exitReason: position.exitReason,
+      pnlUsd: position.pnlKnown ? position.pnlUsd : null,
+    }));
 
-  const pnls = closed.map((row) => row.pnlUsd).filter((value) => value !== null);
+  const closedTrades = closed.length;
+  const unknownPnlTrades = closed.filter((position) => position.pnlUsd === null).length;
+  const pnls = closed
+    .map((position) => position.pnlUsd)
+    .filter((value) => value !== null);
   const wins = pnls.filter((value) => value > 0).length;
   const losses = pnls.filter((value) => value < 0).length;
   const grossProfit = pnls.filter((value) => value > 0).reduce((sum, value) => sum + value, 0);
   const grossLoss = Math.abs(pnls.filter((value) => value < 0).reduce((sum, value) => sum + value, 0));
   const totalPnlUsd = pnls.reduce((sum, value) => sum + value, 0);
-  const closedTrades = closed.length;
-  const rugCount = closed.filter((row) => row.exitReason === 'RUG').length;
+  const rugCount = closed.filter((position) => position.exitReason === 'RUG').length;
 
   const exitReasons = {};
-  for (const row of closed) {
-    const key = row.exitReason ?? 'UNKNOWN';
+  for (const position of closed) {
+    const key = position.exitReason ?? 'UNKNOWN';
     exitReasons[key] = (exitReasons[key] ?? 0) + 1;
   }
 
-  const rejectionsByRule = {};
-  let missingDataRejects = 0;
-  for (const row of rejections) {
-    const rules = Array.isArray(row.failedRules) ? row.failedRules : [row.rule ?? row.failedRule];
-    for (const rule of rules) {
-      if (!isNonEmptyString(rule)) continue;
-      const key = rule.trim();
-      rejectionsByRule[key] = (rejectionsByRule[key] ?? 0) + 1;
-      if (key.startsWith('missing:')) missingDataRejects += 1;
+  let rejectionsByRule = numericCounts(state.entryRejectionsByRule);
+  if (rejectionsByRule === null) {
+    rejectionsByRule = {};
+    for (const row of rejections) {
+      const rules = Array.isArray(row.failedRules) ? row.failedRules : [row.rule ?? row.failedRule];
+      for (const rule of rules) {
+        if (!isNonEmptyString(rule)) continue;
+        const key = rule.trim();
+        rejectionsByRule[key] = (rejectionsByRule[key] ?? 0) + 1;
+      }
     }
   }
-  const totalRejections = Object.values(rejectionsByRule).reduce((sum, n) => sum + n, 0);
 
-  const securityRejections = {};
-  for (const row of securityRows) {
-    if (row.passed === true || row.unavailable === true) continue;
-    const reasons = Array.isArray(row.reasons) ? row.reasons : [row.reason];
-    for (const reason of reasons) {
-      if (!isNonEmptyString(reason)) continue;
-      const key = reason.trim();
-      securityRejections[key] = (securityRejections[key] ?? 0) + 1;
+  let securityRejections = numericCounts(state.securityRejectionsByReason);
+  if (securityRejections === null) {
+    securityRejections = {};
+    for (const row of securityRows) {
+      if (row.passed === true || row.unavailable === true) continue;
+      const reasons = Array.isArray(row.reasons) ? row.reasons : [row.reason];
+      for (const reason of reasons) {
+        if (!isNonEmptyString(reason)) continue;
+        const key = reason.trim();
+        securityRejections[key] = (securityRejections[key] ?? 0) + 1;
+      }
     }
   }
+
+  const candidateEvaluations = numOrNull(state.counters?.candidateEvaluations);
+  const missingCandidateEvaluations = numOrNull(state.counters?.candidateEvaluationsMissingData);
+  const missingDataRejectRate =
+    candidateEvaluations !== null && candidateEvaluations > 0 && missingCandidateEvaluations !== null
+      ? round((missingCandidateEvaluations / candidateEvaluations) * 100, 4)
+      : null;
 
   const graduations = [];
   if (isObject(state.watchlist)) {
@@ -299,33 +429,42 @@ export function buildMetrics(input = {}) {
   }
 
   const equity = equityStats(state.equityCurve);
-  const outcomes = tokenOutcomes(snapshots);
-  const sorted = [...closed].filter((row) => row.pnlUsd !== null).sort((a, b) => b.pnlUsd - a.pnlUsd);
+  const multipliers = outcomeMultipliers(input.exits);
+  const outcomes = isObject(input.snapshotOutcomes)
+    ? {
+        tokens: isObject(input.snapshotOutcomes.tokens) ? input.snapshotOutcomes.tokens : {},
+        upFirst: numOrNull(input.snapshotOutcomes.upFirst) ?? 0,
+        downFirst: numOrNull(input.snapshotOutcomes.downFirst) ?? 0,
+        observedTokens: numOrNull(input.snapshotOutcomes.observedTokens) ?? 0,
+      }
+    : tokenOutcomes(snapshots, multipliers.up, multipliers.down);
+  const sorted = [...closed].filter((position) => position.pnlUsd !== null).sort((a, b) => b.pnlUsd - a.pnlUsd);
 
   return {
     closedTrades,
+    unknownPnlTrades,
     wins,
     losses,
     winRatePercent: closedTrades > 0 ? round((wins / closedTrades) * 100, 4) : null,
     totalPnlUsd: round(totalPnlUsd, 6),
-    averagePnlUsd: closedTrades > 0 ? round(totalPnlUsd / closedTrades, 6) : null,
-    expectancyUsdPerTrade: closedTrades > 0 ? round(totalPnlUsd / closedTrades, 6) : null,
+    averagePnlUsd: pnls.length > 0 ? round(totalPnlUsd / pnls.length, 6) : null,
+    expectancyUsdPerTrade: pnls.length > 0 ? round(totalPnlUsd / pnls.length, 6) : null,
     profitFactor: grossLoss > 0 ? round(grossProfit / grossLoss, 6) : null,
     rugCount,
     rugRatePercent: closedTrades > 0 ? round((rugCount / closedTrades) * 100, 4) : null,
+    openPositions: isObject(state.positions) ? Object.keys(state.positions).length : 0,
     minEquityCostBasisUsd: equity.minEquityCostBasisUsd,
     maxDrawdownPercent: equity.maxDrawdownPercent,
     appendFailures: numOrNull(state.counters?.appendFailures) ?? 0,
     ataRentReleaseEvents: numOrNull(state.ataRentReleaseEvents),
-    byDiscoverySource: groupTrades(closed, (row) => row.discoverySource),
-    byExitReason: groupTrades(closed, (row) => row.exitReason),
+    byDiscoverySource: groupTrades(closed, (position) => position.discoverySource),
+    byExitReason: groupTrades(closed, (position) => position.exitReason),
     exitReasonCounts: exitReasons,
     best5: sorted.slice(0, 5),
     worst5: sorted.slice(-5).reverse(),
     entryRejectionsByRule: rejectionsByRule,
     securityRejectionsByReason: securityRejections,
-    missingDataRejectRate:
-      totalRejections > 0 ? round((missingDataRejects / totalRejections) * 100, 4) : null,
+    missingDataRejectRate,
     graduationDelayMinutes: {
       min: graduations.length > 0 ? Math.min(...graduations) : null,
       median: median(graduations),
@@ -391,6 +530,9 @@ export function evaluateScorecard(metrics, config) {
     criterion('ata_rent_release_events', rentEvents, closedTrades, rentEvents === closedTrades, true),
   );
 
+  const unknownPnlTrades = numOrNull(m.unknownPnlTrades) ?? 0;
+  criteria.push(criterion('unknown_pnl_trades', unknownPnlTrades, 0, unknownPnlTrades === 0, true));
+
   const missingRate = numOrNull(m.missingDataRejectRate);
   const maxMissingRate = numOrNull(protocol.maxMissingDataRejectRatePercent);
   criteria.push(
@@ -407,10 +549,10 @@ export function evaluateScorecard(metrics, config) {
   criteria.push(criterion('append_failures', appendFailures, 0, appendFailures === 0, true));
 
   let verdict = 'PASS';
-  if (minTrades !== null && closedTrades < minTrades) {
-    verdict = 'INCONCLUSIVE';
-  } else if (floorBreached) {
+  if (floorBreached) {
     verdict = 'HARD FAIL';
+  } else if (minTrades !== null && closedTrades < minTrades) {
+    verdict = 'INCONCLUSIVE';
   } else if (criteria.some((item) => item.passed !== true)) {
     verdict = 'FAIL';
   }
@@ -460,11 +602,14 @@ export async function summarize(config, deps = {}) {
     state: paths.stateFile,
   };
 
+  const multipliers = outcomeMultipliers(config.exits);
+  const outcomeTracker = createOutcomeTracker(multipliers.up, multipliers.down);
+
   const trades = [];
   const observations = [];
-  const snapshots = [];
   const rejections = [];
   const securityRows = [];
+  const candidateRows = [];
   const events = [];
   const dataQuality = { files: {}, corruptLines: 0, rows: 0 };
 
@@ -475,36 +620,52 @@ export async function summarize(config, deps = {}) {
     ['events', files.events],
   ];
   for (const [name, filePath] of streams) {
-    const result = await readJsonl(filePath);
-    dataQuality.files[name] = { rows: result.rowCount, corruptLines: result.corruptLines };
-    dataQuality.corruptLines += result.corruptLines;
-    dataQuality.rows += result.rowCount;
-    for (const row of result.rows) {
-      if (name === 'events') {
-        events.push(row);
-        continue;
+    const stats = { rows: 0, corruptLines: 0 };
+    try {
+      for await (const row of streamJsonl(filePath, stats)) {
+        if (name === 'events') {
+          events.push(row);
+          continue;
+        }
+        if (name === 'trades') {
+          trades.push(row);
+          continue;
+        }
+        if (name === 'snapshots') {
+          outcomeTracker.add(row);
+          continue;
+        }
+        const type = rowType(row);
+        if (type.includes('candidate')) {
+          candidateRows.push(row);
+          continue;
+        }
+        const kind = classifyObservationRow(row);
+        if (kind === 'rejection') rejections.push(row);
+        else if (kind === 'security') securityRows.push(row);
+        else observations.push(row);
       }
-      const kind = classifyRow(row);
-      if (kind === 'trade') trades.push(row);
-      else if (kind === 'snapshot') snapshots.push(row);
-      else if (kind === 'observation') observations.push(row);
-      else if (kind === 'rejection') rejections.push(row);
-      else if (kind === 'security') securityRows.push(row);
+    } catch {
+      // A read failure stops that file only
     }
+    dataQuality.files[name] = { rows: stats.rows, corruptLines: stats.corruptLines };
+    dataQuality.corruptLines += stats.corruptLines;
+    dataQuality.rows += stats.rows;
   }
 
   const state = readStateFile(files.state);
   const metrics = buildMetrics({
     trades,
     observations,
-    snapshots,
+    snapshotOutcomes: outcomeTracker.result(),
     rejections,
     securityRows,
+    exits: config.exits,
     state,
     eventsByType: countEvents(events),
   });
   const scorecard = evaluateScorecard(metrics, config);
-  const funnel = buildFunnel(observations, trades, securityRows, state);
+  const funnel = buildFunnel(observations, trades, securityRows, state, candidateRows);
 
   return {
     generatedAt: isNonEmptyString(deps.nowIso) ? deps.nowIso : null,

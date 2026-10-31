@@ -51,6 +51,16 @@ function tradableDexIds(config) {
   return Array.isArray(ids) ? ids.filter(isNonEmptyString).map((id) => id.trim()) : [];
 }
 
+// Return the watchlist entry for a mint, or throw a TypeError
+function requireEntry(state, mint) {
+  if (!isObject(state)) throw new TypeError('watchlist operation requires a state object');
+  const key = trimmedOrNull(mint);
+  if (key === null) throw new TypeError('watchlist operation requires a non-empty mint');
+  const entry = isObject(state.watchlist) ? state.watchlist[key] : null;
+  if (!isObject(entry)) throw new TypeError(`no watchlist entry for mint ${key}`);
+  return entry;
+}
+
 // Return the highest-liquidity eligible pair, ignoring pairs without a creation time
 export function pickTradablePair(pairs, config, state = null) {
   const allowed = new Set(tradableDexIds(config));
@@ -103,6 +113,7 @@ export function addEntry(state, config, mint, source, nowMs, info = {}) {
     launchpadDexId: trimmedOrNull(info?.launchpadDexId),
     nextPollAtMs: nowMs,
     snapshotsLogged: [],
+    recentPrices: [],
     firstPrice: null,
     maxPrice: null,
     minPrice: null,
@@ -110,6 +121,8 @@ export function addEntry(state, config, mint, source, nowMs, info = {}) {
     graduationDelayMinutes: null,
     ammPair: null,
     dropReason: null,
+    inactiveAtMs: null,
+    security: { status: 'none', attempts: 0, nextAttemptAtMs: 0, reasons: [] },
   };
   entry.nextPollAtMs = nextPollAtMs(entry, config, nowMs);
   state.watchlist[key] = entry;
@@ -123,7 +136,7 @@ export function nextPollAtMs(entry, config, nowMs) {
   return nowMs + seconds * 1000;
 }
 
-// Update first/max/min price from one observed pair
+// Update first/max/min price and the last two positive prices from one observed pair
 function updatePriceStats(entry, pair) {
   const price = numOrNull(pair?.priceUsd);
   if (price === null || price <= 0) return;
@@ -132,6 +145,9 @@ function updatePriceStats(entry, pair) {
   const minPrice = numOrNull(entry.minPrice);
   if (maxPrice === null || price > maxPrice) entry.maxPrice = price;
   if (minPrice === null || price < minPrice) entry.minPrice = price;
+  if (!Array.isArray(entry.recentPrices)) entry.recentPrices = [];
+  entry.recentPrices.push(price);
+  if (entry.recentPrices.length > 2) entry.recentPrices = entry.recentPrices.slice(-2);
 }
 
 // Return the first pair carrying a usable price, used only for tracking stats
@@ -149,7 +165,8 @@ export function promoteEntry(entry, pair, nowMs, config) {
   const discoveredAtMs = numOrNull(entry.discoveredAtMs) ?? nowMs;
   entry.state = 'amm_candidate';
   entry.graduationAtMs = nowMs;
-  entry.graduationDelayMinutes = (nowMs - discoveredAtMs) / MS_PER_MINUTE;
+  entry.graduationDelayMinutes =
+    trimmedOrNull(entry.launchpadDexId) === null ? null : (nowMs - discoveredAtMs) / MS_PER_MINUTE;
   entry.ammPair = {
     pairAddress: trimmedOrNull(pair?.pairAddress),
     dexId: trimmedOrNull(pair?.dexId),
@@ -168,6 +185,7 @@ export function expireEntry(entry, config, nowMs) {
     if (ttlMinutes !== null && discoveredAtMs !== null && nowMs - discoveredAtMs > ttlMinutes * MS_PER_MINUTE) {
       entry.state = 'expired';
       entry.dropReason = 'droppedTtlExpired';
+      entry.inactiveAtMs = nowMs;
       return true;
     }
     return false;
@@ -178,6 +196,7 @@ export function expireEntry(entry, config, nowMs) {
     if (ttlMinutes !== null && pairCreatedAtMs !== null && nowMs - pairCreatedAtMs > ttlMinutes * MS_PER_MINUTE) {
       entry.state = 'expired';
       entry.dropReason = 'droppedTtlExpired';
+      entry.inactiveAtMs = nowMs;
       return true;
     }
   }
@@ -185,11 +204,12 @@ export function expireEntry(entry, config, nowMs) {
 }
 
 // Build one snapshot row for a due offset
-function buildSnapshotRow(entry, pair, nowMs) {
+function buildSnapshotRow(entry, pair, nowMs, offsetMinutes) {
   const price = numOrNull(pair?.priceUsd);
   const firstPrice = numOrNull(entry.firstPrice);
   const minPrice = numOrNull(entry.minPrice);
   const pairCreatedAtMs = numOrNull(pair?.pairCreatedAt);
+  const discoveredAtMs = numOrNull(entry.discoveredAtMs) ?? nowMs;
   return {
     mint: entry.mint,
     priceUsd: price,
@@ -199,6 +219,8 @@ function buildSnapshotRow(entry, pair, nowMs) {
     sells5m: numOrNull(pair?.txns?.m5?.sells),
     dexId: trimmedOrNull(pair?.dexId),
     pairAgeMinutes: pairCreatedAtMs === null ? null : (nowMs - pairCreatedAtMs) / MS_PER_MINUTE,
+    offsetMinutes,
+    lateByMinutes: (nowMs - discoveredAtMs) / MS_PER_MINUTE - offsetMinutes,
     forwardReturnFromDiscoveryPct:
       price === null || firstPrice === null || firstPrice <= 0
         ? null
@@ -223,8 +245,28 @@ export function buildSnapshots(entry, pair, nowMs, config) {
   for (const offset of [...offsets].sort((a, b) => a - b)) {
     if (entry.snapshotsLogged.includes(offset)) continue;
     if (ageMinutes < offset) break;
-    rows.push(buildSnapshotRow(entry, pair, nowMs));
+    rows.push(buildSnapshotRow(entry, pair, nowMs, offset));
     entry.snapshotsLogged.push(offset);
+  }
+  return rows;
+}
+
+// Update price stats and log due snapshots for one existing entry
+export function recordSnapshots(state, config, mint, pair, nowMs, logSnapshot) {
+  if (!isObject(config)) throw new TypeError('recordSnapshots requires a config object');
+  if (!Number.isFinite(nowMs)) throw new TypeError('recordSnapshots requires a finite nowMs');
+  const entry = requireEntry(state, mint);
+  const trackingPair = isObject(pair) ? pair : null;
+  if (trackingPair !== null) updatePriceStats(entry, trackingPair);
+  const rows = buildSnapshots(entry, trackingPair, nowMs, config);
+  if (typeof logSnapshot === 'function') {
+    for (const row of rows) {
+      try {
+        logSnapshot(row);
+      } catch {
+        // A logging failure must never stop the loop
+      }
+    }
   }
   return rows;
 }
@@ -238,7 +280,104 @@ function lookupResult(pollResults, mint) {
   return undefined;
 }
 
-// Poll due entries in batches of 30 and return the amm_candidates with a chosen pair
+// Return watchlist entries due for a poll, sorted by nextPollAtMs
+function dueEntries(state, config, nowMs, limit) {
+  const watchlist = isObject(state?.watchlist) ? state.watchlist : {};
+  const due = Object.values(watchlist)
+    .filter(
+      (entry) =>
+        isActive(entry) &&
+        entry.state !== 'in_position' &&
+        (numOrNull(entry.nextPollAtMs) ?? 0) <= nowMs,
+    )
+    .sort((a, b) => (numOrNull(a.nextPollAtMs) ?? 0) - (numOrNull(b.nextPollAtMs) ?? 0));
+  return limit === null ? due : due.slice(0, limit);
+}
+
+// Return the mints due for a poll, capped by limit
+export function dueMints(state, config, nowMs, limit = BATCH_LIMIT) {
+  if (!isObject(state)) throw new TypeError('dueMints requires a state object');
+  if (!isObject(config)) throw new TypeError('dueMints requires a config object');
+  if (!Number.isFinite(nowMs)) throw new TypeError('dueMints requires a finite nowMs');
+  const cap = Number.isFinite(limit) && limit >= 0 ? Math.floor(limit) : 0;
+  return dueEntries(state, config, nowMs, cap).map((entry) => entry.mint);
+}
+
+// Group a DexScreener tokens response into per-mint poll results
+export function groupPairsByMint(mints, response) {
+  const requested = Array.isArray(mints) ? mints : [];
+  const success = isObject(response) && response.ok === true && Array.isArray(response.data);
+  const pairs = success ? response.data.filter(isObject) : [];
+  const grouped = {};
+  for (const mint of requested) {
+    const key = trimmedOrNull(mint);
+    if (key === null) continue;
+    grouped[key] = success
+      ? { pairs: pairs.filter((pair) => trimmedOrNull(pair.baseToken?.address) === key) }
+      : { failed: true };
+  }
+  return grouped;
+}
+
+// Move an amm_candidate entry into in_position
+export function markInPosition(state, mint, nowMs) {
+  if (!Number.isFinite(nowMs)) throw new TypeError('markInPosition requires a finite nowMs');
+  const entry = requireEntry(state, mint);
+  if (entry.state !== 'amm_candidate') {
+    throw new TypeError(`invalid transition ${entry.state} -> in_position`);
+  }
+  entry.state = 'in_position';
+  return entry;
+}
+
+// Move an in_position entry into closed and stamp its inactivity time
+export function markClosed(state, mint, nowMs) {
+  if (!Number.isFinite(nowMs)) throw new TypeError('markClosed requires a finite nowMs');
+  const entry = requireEntry(state, mint);
+  if (entry.state !== 'in_position') {
+    throw new TypeError(`invalid transition ${entry.state} -> closed`);
+  }
+  entry.state = 'closed';
+  entry.inactiveAtMs = nowMs;
+  return entry;
+}
+
+// Return and delete inactive entries whose keep window has passed
+export function pruneInactive(state, nowMs, keepMs = 6 * 60 * 60 * 1000) {
+  if (!isObject(state)) throw new TypeError('pruneInactive requires a state object');
+  if (!Number.isFinite(nowMs)) throw new TypeError('pruneInactive requires a finite nowMs');
+  if (!Number.isFinite(keepMs) || keepMs < 0) throw new TypeError('pruneInactive requires a non-negative keepMs');
+  if (!isObject(state.watchlist)) return [];
+  const rows = [];
+  for (const [mint, entry] of Object.entries(state.watchlist)) {
+    if (!isObject(entry) || !INACTIVE_STATES.has(entry.state)) continue;
+    const anchor =
+      numOrNull(entry.inactiveAtMs) ??
+      numOrNull(entry.graduationAtMs) ??
+      numOrNull(entry.discoveredAtMs) ??
+      nowMs;
+    if (nowMs - anchor < keepMs) continue;
+    rows.push({
+      event: 'entry_final',
+      mint: entry.mint,
+      firstSource: entry.firstSource,
+      launchpadDexId: entry.launchpadDexId,
+      state: entry.state,
+      dropReason: entry.dropReason,
+      discoveredAtMs: entry.discoveredAtMs,
+      graduationAtMs: entry.graduationAtMs,
+      graduationDelayMinutes: entry.graduationDelayMinutes,
+      inactiveAtMs: entry.inactiveAtMs ?? null,
+      firstPrice: entry.firstPrice,
+      maxPrice: entry.maxPrice,
+      minPrice: entry.minPrice,
+    });
+    delete state.watchlist[mint];
+  }
+  return rows;
+}
+
+// Poll due entries and return the amm_candidates with a chosen pair
 export function updateWatchlist(state, config, nowMs, pollResults, deps = {}) {
   if (!isObject(state)) throw new TypeError('updateWatchlist requires a state object');
   if (!isObject(config)) throw new TypeError('updateWatchlist requires a config object');
@@ -251,17 +390,15 @@ export function updateWatchlist(state, config, nowMs, pollResults, deps = {}) {
         ? deps.logger.logSnapshot
         : null;
 
-  const due = Object.values(state.watchlist)
-    .filter((entry) => isActive(entry) && (numOrNull(entry.nextPollAtMs) ?? 0) <= nowMs)
-    .sort((a, b) => (numOrNull(a.nextPollAtMs) ?? 0) - (numOrNull(b.nextPollAtMs) ?? 0));
+  const due = dueEntries(state, config, nowMs, null);
 
   const candidates = [];
-  for (const entry of due.slice(0, BATCH_LIMIT)) {
+  for (const entry of due) {
     try {
       const result = lookupResult(pollResults, entry.mint);
+      if (result === undefined) continue;
       if (isObject(result) && result.failed === true) {
         bump(state, 'lastError');
-        entry.nextPollAtMs = nextPollAtMs(entry, config, nowMs);
         continue;
       }
       const pairs = isObject(result) && Array.isArray(result.pairs) ? result.pairs : null;

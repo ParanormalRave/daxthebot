@@ -3,7 +3,7 @@ import { loadConfig } from './config.js';
 import { summarize, formatReport } from './summarize.js';
 import { atomicWriteJson, isNonEmptyString } from './util.js';
 
-const CONFIG_PATH = 'scripts/paper-scanner/config.json';
+const CONFIG_PATH = 'data/paper-scanner/config.json';
 
 // Load the frozen config, summarize the logs and write summaryFile
 export async function main() {
