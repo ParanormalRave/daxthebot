@@ -4,7 +4,6 @@ import { sleep as utilSleep, numOrNull, isNonEmptyString } from './util.js';
 const WSOL_MINT = 'So11111111111111111111111111111111111111112';
 const USDC_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
 const FEED_GAP_TOLERANCE_MS = 5000;
-const KNOWN_DEX_IDS = new Set(['raydium', 'pumpswap', 'pumpfun', 'meteora', 'meteoradbc']);
 const SOCIAL_LINK_TYPES = new Set(['twitter', 'telegram', 'discord']);
 
 // Return true when a value is a plain non-array object
@@ -170,24 +169,37 @@ function oldestPoolTime(drafts) {
   return oldest;
 }
 
-// Detect a suspected feed gap between this poll and the previous one
+// Detect a suspected feed gap: true, false, or null when it cannot be evaluated
 function detectFeedGap(allDrafts, lastPageDrafts, state) {
   const previousNewest = numOrNull(state.lastDiscoveryNewestPoolAtMs);
-  const oldestOnLastPage = oldestPoolTime(lastPageDrafts);
   const newestThisPoll = newestPoolTime(allDrafts);
-  const suspected =
-    previousNewest !== null &&
-    oldestOnLastPage !== null &&
-    oldestOnLastPage > previousNewest - FEED_GAP_TOLERANCE_MS;
   if (newestThisPoll !== null) {
     state.lastDiscoveryNewestPoolAtMs = newestThisPoll;
   }
-  return suspected;
+  if (previousNewest === null) return null;
+  if (lastPageDrafts === null) return null;
+  const oldestOnLastPage = oldestPoolTime(lastPageDrafts);
+  if (oldestOnLastPage === null) return null;
+  return oldestOnLastPage > previousNewest - FEED_GAP_TOLERANCE_MS;
+}
+
+// Build the known dex id set from the config lists (D1)
+function knownDexIds(config) {
+  const ids = new Set();
+  const lists = [config.entryFilter?.tradableDexIds, config.watchlist?.launchpadDexIdsRecordOnly];
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const value of list) {
+      const id = classifyDexId(value);
+      if (id !== null) ids.add(id);
+    }
+  }
+  return ids;
 }
 
 // Record an unknown Gecko dex id in the state counter map
-function recordUnknownDexId(state, dexId) {
-  if (dexId === null || KNOWN_DEX_IDS.has(dexId)) return;
+function recordUnknownDexId(state, dexId, knownIds) {
+  if (dexId === null || knownIds.has(dexId)) return;
   if (!isObject(state.unknownDexIdsSeen)) state.unknownDexIdsSeen = {};
   state.unknownDexIdsSeen[dexId] = (numOrNull(state.unknownDexIdsSeen[dexId]) ?? 0) + 1;
 }
@@ -242,7 +254,7 @@ export async function runDiscovery(state, config, http, deps = {}) {
   const nowMs = nowFn();
   ensureDedupe(state);
 
-  const minReserveUsd = numOrNull(config.discovery?.minReserveUsdToTrack);
+  const minReserveUsd = numOrNull(config.watchlist?.minReserveUsdToTrack);
   const geckoConfig = config.discovery?.geckoTerminalNewPools;
   const pagesRaw = numOrNull(geckoConfig?.pages);
   const pages = pagesRaw !== null && Number.isInteger(pagesRaw) && pagesRaw > 0 ? pagesRaw : 1;
@@ -268,7 +280,9 @@ export async function runDiscovery(state, config, http, deps = {}) {
 
   const drafts = [];
   const draftsByPage = new Map();
+  const knownIds = knownDexIds(config);
   let pagesFetched = 0;
+  let lastPageFetched = null;
 
   if (geckoEnabled) {
     for (let page = 1; page <= pages; page += 1) {
@@ -282,12 +296,14 @@ export async function runDiscovery(state, config, http, deps = {}) {
       const rows = rowsOf(response);
       if (rows === null) continue;
       pagesFetched += 1;
+      lastPageFetched = page;
+      if (rows.length === 0) bump(state, 'discoveryEmptyPages');
       const pageDrafts = [];
       for (const row of rows) {
         try {
           const draft = normalizeGeckoRow(row, page);
           if (draft === null) continue;
-          recordUnknownDexId(state, draft.dexId);
+          recordUnknownDexId(state, draft.dexId, knownIds);
           pageDrafts.push(draft);
           drafts.push(draft);
         } catch {
@@ -319,8 +335,8 @@ export async function runDiscovery(state, config, http, deps = {}) {
     }
   }
 
-  const lastPage = pagesFetched > 0 ? pagesFetched : null;
-  const lastPageDrafts = lastPage === null ? [] : draftsByPage.get(lastPage) ?? [];
+  const lastPageDrafts =
+    lastPageFetched === null ? null : draftsByPage.get(lastPageFetched) ?? [];
   const feedGapSuspected = detectFeedGap(drafts, lastPageDrafts, state);
 
   const merged = mergeByMint(drafts, state.dedupe.mints);
@@ -329,8 +345,8 @@ export async function runDiscovery(state, config, http, deps = {}) {
   for (const draft of merged) {
     applyReserveRule(draft, minReserveUsd);
     if (!draft.tracked) bump(state, 'poolsDroppedBelowMinReserve');
-    state.dedupe.mints[draft.mint] = true;
-    if (draft.poolAddress !== null) state.dedupe.pools[draft.poolAddress] = true;
+    state.dedupe.mints[draft.mint] = nowMs;
+    if (draft.poolAddress !== null) state.dedupe.pools[draft.poolAddress] = nowMs;
     const row = buildObservationRow(draft, {
       minReserveUsd,
       feedGapSuspected,
@@ -347,7 +363,7 @@ export async function runDiscovery(state, config, http, deps = {}) {
     }
   }
 
-  if (feedGapSuspected) bump(state, 'feedGapSuspected');
+  if (feedGapSuspected === true) bump(state, 'feedGapSuspected');
 
   return {
     observations,

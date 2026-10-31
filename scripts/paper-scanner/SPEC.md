@@ -207,3 +207,49 @@ ADDITIONS 2026-10-30 (evening; later lines override earlier lines)
 - DEX IDS: tradableDexIds use DexScreener spellings (raydium, pumpswap, meteora). Gecko ids (pump-fun, meteora-dbc, meteora-damm-v2, raydium-launchlab) go through the classification helper. DexScreener's spelling for meteora-damm-v2 is unconfirmed: unknown ids are logged in unknownDexIdsSeen. Pools of meteora-dbc did not match a RugCheck market; that venue is record-only anyway.
 - SECURITY OPEN QUESTION: whether RugCheck knownAccounts, lockers and lockerOwners should join the holder-exclusion set is pending the holder probe. Do not change security.js until it is decided and recorded here.
 - DRY-CONFIG ADDITION: dryConfig.js also compares the numbers in selftest.js FIXTURE_CONFIG (paper, rug, exits, entryFilter) with data/paper-scanner/config.json and flags any difference.
+- SECURITY OPEN QUESTION RESOLVED (2026-10-30): RugCheck's knownAccounts (when type is "LOCKER" or "AMM"), lockers, and lockerOwners MUST join the holder-exclusion set. A holder is excluded if their address or owner matches a market, a locker, a lockerOwner, or a knownAccount with type "LOCKER" or "AMM".
+
+SPEC DECISIONS 2026-10-31 (after reviewing discovery, watchlist, summarize, summarize-cli, dryConfig; later lines override earlier lines)
+- CONFIG KEYS: the reserve floor is config.watchlist.minReserveUsdToTrack; there is no discovery.minReserveUsdToTrack. summarize-cli and main read data/paper-scanner/config.json through config.js, never a file under scripts/. Tests must load the REAL config with loadConfig(), never an invented config shape.
+- DEDUPE: state.dedupe.mints and .pools store the ms timestamp of first sight (a number), never true, so pruneDedupe can expire them. main.js calls pruneDedupe every cycle.
+- TRADE LOG ROWS: every row has event ('entry','partial_exit','exit'), positionId = mint + ':' + entryAtMs, mint, pairAddress, discoverySource, dexId. partial_exit and exit rows also carry exitReason, fraction, proceedsUsd and pnlUsd (that fill's PnL, rent excluded). A CLOSED TRADE is a positionId that has an 'exit' row. Its PnL is the SUM of pnlUsd over its partial_exit and exit rows; its exitReason is the exit row's reason. closedTrades, win rate, expectancy, profit factor, rug rate and the rent invariant count POSITIONS, never rows. positionOpened counts 'entry' rows. summarize classifies rows by which FILE they came from first, and uses event only to subdivide.
+- EQUITY: recordEquity is called at startup and at each entry, partial_exit and exit, never per tick. Cost-basis equity only changes at trade events, so the 5000-point cap can never drop the minimum.
+- VERDICT ORDER: 1) floor breach -> HARD FAIL (even with fewer than minTradesForVerdict trades); 2) closedTrades < minTradesForVerdict -> INCONCLUSIVE; 3) any criterion failing -> FAIL; 4) otherwise PASS.
+- MISSING-DATA RATE: candidate evaluations with missingData true or security unavailable, divided by all candidate evaluations (not rule hits).
+- The +100%/-28% outcome uses config.exits.takeProfit1.gainPercent and config.exits.hardStopPercent; nothing is hard-coded.
+- SNAPSHOT ROWS carry offsetMinutes and lateByMinutes (minutes past the offset). A missed offset is logged once with the data seen when it was caught, never duplicated.
+- WATCHLIST: exports dueMints(state, config, nowMs, limit=30), excluding closed, expired, dropped and in_position entries. updateWatchlist skips an UNDEFINED poll result and treats {pairs: []} as "polled, no pairs". A failed batch leaves nextPollAtMs unchanged. graduationDelayMinutes is recorded only when the entry has a launchpadDexId. Inactive entries are returned by pruneInactive(state, nowMs, keepMs=6h) as 'entry_final' rows for main.js to log, then deleted from state.
+- SECURITY: the holder-exclusion set is NOT widened (no knownAccounts, lockers or lockerOwners) until the holder probe result is recorded here.
+- DRY-CONFIG: comparing config.json with config.frozen-v1.json (numeric leaves) is accepted; the selftest fixture is verified by hand.
+
+FEED GAP DECISION (2026-10-31; later lines override earlier lines)
+- The page used for gap detection is the highest page number whose response succeeded (rowsOf returned an array), even if that page has no rows.
+- feedGapSuspected is true, false or null. null means it could not be evaluated: no previous newest pool time (first poll), no page succeeded, or the last successful page had no rows (the feed ended). Observation rows carry the same value. counters.feedGapSuspected counts only true.
+- A successful page with zero rows bumps counters.discoveryEmptyPages.
+- Test files that encode a superseded decision are replaced by tests from the real-config suite. The reason is recorded here, never silently.
+
+PRE-ANSWERS 2026-10-31 (decisions for questions a model is likely to ask; later lines override earlier lines)
+DISCOVERY
+- D1 Known dex ids are NOT a hard-coded constant. KNOWN = classifyDexId applied to config.entryFilter.tradableDexIds plus config.watchlist.launchpadDexIdsRecordOnly. Anything else goes to state.unknownDexIdsSeen.
+- D2 A mint already in dedupe is never re-observed, even if Gecko shows another pool for it. Graduation to an AMM pool is found by the watchlist through the DexScreener tokens endpoint, by mint.
+- D3 When main.js adds a watchlist entry it passes launchpadDexId = the Gecko dex id (as written) when classifyDexId(it) is in the launchpad list, else null.
+- D4 http.solPriceUsd() returns {solPriceUsd, solChange1hPct, solChange24hPct}, each a number or null. Profile-sourced observations have reserveKnown false, poolAddress null, and are tracked.
+HTTP CONTRACT
+- H1 Every http helper returns {ok, status, data, error}. error is a CLASS string only (HTTP_429, HTTP_4XX, HTTP_5XX, TIMEOUT, NETWORK, PARSE), never raw text. dexTokens(mints) returns data as the array of pairs. watchlist.js exports groupPairsByMint(mints, response): a successful response gives {pairs:[...]} for every requested mint ([] when it has no pairs), a failed response gives {failed:true} for every mint in the batch.
+WATCHLIST
+- W1 State transitions: launchpad_watch -> amm_candidate -> in_position -> closed, plus expired and dropped. watchlist.js exports markInPosition(state, mint, nowMs) and markClosed(state, mint, nowMs); an invalid transition throws a TypeError.
+- W2 Snapshots keep being logged while in_position: the position loop passes its observed pair to recordSnapshots(state, config, mint, pair, nowMs, logSnapshot), which reuses buildSnapshots.
+- W3 main.js calls pruneDedupe(state, nowMs, (launchpadTtlMinutes + 360) * 60000, 3 * maxTrackedConcurrently) every cycle.
+- W4 updateWatchlist keeps entry.recentPrices: the last two positive prices of the tracking pair, oldest first. main.js passes entry.recentPrices to computeBuyFill. An entry with no price yet cannot be entered.
+- W5 A pair with null liquidity is chosen only when no other tradable pair has liquidity; the entry filter then fails it with missing:liquidityUsd.
+SUMMARIZE
+- S1 Rejection and security counts come from state, not from log rows: state.entryRejectionsByRule, state.securityRejectionsByReason, and counters candidateEvaluations, candidateEvaluationsMissingData, securityChecks, securityPassed, securityUnavailable. Missing-data rate = candidateEvaluationsMissingData / candidateEvaluations.
+- S2 A 'candidate_check' row goes to observations.jsonl only when a mint's result changes (first evaluation included): {event, mint, discoverySource, dexId, passed, failedRules, securityStatus, reasons}. The funnel by source and dexId is built from these rows plus trade rows.
+- S3 A closed trade with any null fill pnlUsd is counted in closedTrades but excluded from PnL aggregates and counted in unknownPnlTrades; scorecard operational criterion unknown_pnl_trades must be 0.
+- S4 Positions still open at the end are reported as openPositions and are never closed trades.
+- S5 summarize streams every file once and aggregates; it never keeps snapshot rows in memory. Per mint it keeps only {firstPrice, outcome}.
+- S6 The first-half/second-half and SOL-regime tables are added AFTER main.js works, as a separate change.
+DRYCONFIG
+- C1 Worst-case DexScreener batches are computed from tokens alive per state (new tokens per minute times launchpadTtlMinutes and ammCandidateTtlMinutes) divided by the poll interval, divided by batch size. If newTokensPerMinute * launchpadTtlMinutes > maxTrackedConcurrently, dryConfig adds a WARNING cap_pressure. Warnings are printed but do not raise the exit code; flags do.
+MAIN
+- M1 Each watchlist entry carries security = {status: 'none'|'passed'|'rejected'|'unavailable'|'failed_final', attempts, nextAttemptAtMs, reasons}. RugCheck is called only when the entry filter passes, the status is not final, and now >= nextAttemptAtMs. unavailable retries after security.retryMinGapSec, up to security.maxUnavailableRetries more times, then failed_final. rejected is re-checked after security.rejectedRecheckMinutes. New config keys (to be added and the config re-frozen before the run, with config.js updated): security.retryMinGapSec 60, security.maxUnavailableRetries 3, security.rejectedRecheckMinutes 10.
