@@ -86,7 +86,10 @@
     "maxTop10HoldersPercent": 28.0,
     "maxSingleHolderPercent": 6.0,
     "minLpLockedOrBurnedPercent": 0.0,
-    "saveFirstNRawReports": 25
+    "saveFirstNRawReports": 25,
+    "retryMinGapSec": 60,
+    "maxUnavailableRetries": 3,
+    "rejectedRecheckMinutes": 10
   },
   "paper": {
     "startingCashUsd": 5.0,

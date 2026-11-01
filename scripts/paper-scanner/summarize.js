@@ -291,20 +291,36 @@ function buildFunnel(observations, trades, securityRows, state, candidateRows = 
   }
 
   const countedMints = new Set();
-  const latestByMint = new Map();
+  const byMint = new Map();
   let anonymous = 0;
   for (const row of candidateRows) {
     const mint = mintOf(row);
     const key = mint ?? `anonymous:${anonymous++}`;
-    latestByMint.set(key, { row, mint });
-  }
-  for (const { row, mint } of latestByMint.values()) {
+    let entry = byMint.get(key);
+    if (!entry) {
+      entry = {
+        latest: row,
+        mint,
+        everFilterPassed: false,
+        everChecked: false,
+        everSecurityPassed: false,
+        everUnavailable: false,
+      };
+      byMint.set(key, entry);
+    }
+    entry.latest = row;
+    if (row.passed === true) entry.everFilterPassed = true;
     const status = isNonEmptyString(row.securityStatus) ? row.securityStatus.trim().toLowerCase() : '';
-    if (status !== 'passed' && status !== 'rejected' && status !== 'unavailable') continue;
-    bumpChecked(row);
-    if (status === 'passed') bumpStage(row, 'securityPassed');
-    if (status === 'unavailable') bumpStage(row, 'securityUnavailable');
+    if (status === 'passed' || status === 'rejected' || status === 'unavailable') entry.everChecked = true;
+    if (status === 'passed') entry.everSecurityPassed = true;
+    if (status === 'unavailable') entry.everUnavailable = true;
     if (mint !== null) countedMints.add(mint);
+  }
+  for (const entry of byMint.values()) {
+    if (entry.everFilterPassed) bumpStage(entry.latest, 'entryFilterPassed');
+    if (entry.everChecked) bumpStage(entry.latest, 'securityChecked');
+    if (entry.everSecurityPassed) bumpStage(entry.latest, 'securityPassed');
+    if (entry.everUnavailable) bumpStage(entry.latest, 'securityUnavailable');
   }
 
   const legacyByMint = new Map();
@@ -445,7 +461,7 @@ export function buildMetrics(input = {}) {
     unknownPnlTrades,
     wins,
     losses,
-    winRatePercent: closedTrades > 0 ? round((wins / closedTrades) * 100, 4) : null,
+    winRatePercent: pnls.length > 0 ? round((wins / pnls.length) * 100, 4) : null,
     totalPnlUsd: round(totalPnlUsd, 6),
     averagePnlUsd: pnls.length > 0 ? round(totalPnlUsd / pnls.length, 6) : null,
     expectancyUsdPerTrade: pnls.length > 0 ? round(totalPnlUsd / pnls.length, 6) : null,
@@ -636,14 +652,17 @@ export async function summarize(config, deps = {}) {
           continue;
         }
         const type = rowType(row);
-        if (type.includes('candidate')) {
+        if (type === 'candidate_check') {
           candidateRows.push(row);
           continue;
         }
+        if (type === 'rugcheck_attempt' || type === 'entry_final') continue;
         const kind = classifyObservationRow(row);
         if (kind === 'rejection') rejections.push(row);
         else if (kind === 'security') securityRows.push(row);
-        else observations.push(row);
+        else if (!isNonEmptyString(row.event) || row.event.trim().toLowerCase() === 'discovery') {
+          observations.push(row);
+        }
       }
     } catch {
       // A read failure stops that file only

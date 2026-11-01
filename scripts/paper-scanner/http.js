@@ -4,6 +4,8 @@ const USER_AGENT = 'dax-paper-scanner';
 const MAX_ATTEMPTS = 3;
 const WINDOW_MS = 60000;
 const SOL_PRICE_CACHE_MS = 60000;
+const RETRY_DELAY_MS = 2000;
+const RETRY_AFTER_CAP_MS = 60000;
 const WSOL_MINT = 'So11111111111111111111111111111111111111112';
 
 // Hosts allowed by SPEC and config.js validation
@@ -186,7 +188,6 @@ function hostBudget(config, host) {
   if (host === 'api.geckoterminal.com') {
     rates.push(numOrNull(config?.rateLimits?.geckoTerminalMaxReqPerMin));
   } else if (host === 'api.dexscreener.com') {
-    rates.push(numOrNull(config?.rateLimits?.dexScreenerProfilesMaxReqPerMin));
     rates.push(numOrNull(config?.rateLimits?.dexScreenerPairsMaxReqPerMin));
   } else if (host === 'api.rugcheck.xyz') {
     rates.push(numOrNull(config?.rateLimits?.rugCheckMaxReqPerMin));
@@ -244,7 +245,7 @@ export function createHttp(config, deps = {}) {
   // Perform one request with retries, never throwing on HTTP failures
   async function executeRequest(parsedUrl) {
     if (typeof fetchImpl !== 'function') {
-      return { ok: false, status: null, data: null, error: 'NO_FETCH' };
+      return { ok: false, status: null, data: null, error: 'NETWORK' };
     }
     const host = parsedUrl.hostname;
     const limiter = getLimiter(host);
@@ -266,8 +267,8 @@ export function createHttp(config, deps = {}) {
         });
       } catch (err) {
         lastStatus = null;
-        lastError = isTimeoutError(err) ? 'TIMEOUT' : 'NETWORK_ERROR';
-        if (attempt < MAX_ATTEMPTS) await sleepFn(backoffMs);
+        lastError = isTimeoutError(err) ? 'TIMEOUT' : 'NETWORK';
+        if (attempt < MAX_ATTEMPTS) await sleepFn(RETRY_DELAY_MS);
         continue;
       }
 
@@ -278,8 +279,13 @@ export function createHttp(config, deps = {}) {
         try {
           const data = await readJsonBody(response);
           return { ok: true, status, data, error: null };
-        } catch {
-          return { ok: false, status, data: null, error: 'PARSE_ERROR' };
+        } catch (err) {
+          if (isTimeoutError(err)) {
+            lastError = 'TIMEOUT';
+            if (attempt < MAX_ATTEMPTS) await sleepFn(RETRY_DELAY_MS);
+            continue;
+          }
+          return { ok: false, status, data: null, error: 'PARSE' };
         }
       }
 
@@ -287,14 +293,14 @@ export function createHttp(config, deps = {}) {
         lastError = 'HTTP_429';
         if (attempt < MAX_ATTEMPTS) {
           const retryAfterMs = parseRetryAfter(response?.headers, nowFn());
-          await sleepFn(retryAfterMs !== null ? retryAfterMs : backoffMs);
+          await sleepFn(retryAfterMs !== null ? Math.min(retryAfterMs, RETRY_AFTER_CAP_MS) : backoffMs);
         }
         continue;
       }
 
       if (status !== null && status >= 500 && status <= 599) {
-        lastError = `HTTP_${status}`;
-        if (attempt < MAX_ATTEMPTS) await sleepFn(backoffMs);
+        lastError = 'HTTP_5XX';
+        if (attempt < MAX_ATTEMPTS) await sleepFn(RETRY_DELAY_MS);
         continue;
       }
 
@@ -302,11 +308,11 @@ export function createHttp(config, deps = {}) {
         ok: false,
         status,
         data: null,
-        error: status !== null ? `HTTP_${status}` : (lastError ?? 'HTTP_ERROR'),
+        error: status !== null && status >= 400 && status < 500 ? 'HTTP_4XX' : 'NETWORK',
       };
     }
 
-    return { ok: false, status: lastStatus, data: null, error: lastError ?? 'HTTP_ERROR' };
+    return { ok: false, status: lastStatus, data: null, error: lastError ?? 'NETWORK' };
   }
 
   // Validate the URL synchronously, then run the retrying request
@@ -363,33 +369,34 @@ export function createHttp(config, deps = {}) {
 
   let solPriceCache = null;
 
-  // Return the SOL price and 1h/24h changes, cached for 60 s
+  // Return the SOL price and 1h/24h changes, caching every outcome for 60 s
   async function solPriceUsd() {
     const now = nowFn();
     if (solPriceCache !== null && now - solPriceCache.atMs < SOL_PRICE_CACHE_MS) {
       return { ...solPriceCache.value };
     }
     const fallback = numOrNull(config?.paper?.solPriceUsdFallback) ?? numOrNull(config?.solPriceUsdFallback);
+    let value = { solPriceUsd: fallback, solChange1hPct: null, solChange24hPct: null };
     const base = config?.discovery?.dexScreenerPairsBatchUrl;
     if (isNonEmptyString(base)) {
       const separator = base.endsWith('/') ? '' : '/';
       const response = await requestJson(`${base}${separator}${WSOL_MINT}`);
       if (response.ok === true) {
-        const pairs = Array.isArray(response.data?.pairs) ? response.data.pairs : [];
+        const payload = response.data;
+        const pairs = Array.isArray(payload) ? payload : Array.isArray(payload?.pairs) ? payload.pairs : [];
         const best = pickHighestLiquidityWsolPair(pairs);
         const price = numOrNull(best?.priceUsd);
         if (price !== null && price > 0) {
-          const value = {
+          value = {
             solPriceUsd: price,
             solChange1hPct: numOrNull(best?.priceChange?.h1),
             solChange24hPct: numOrNull(best?.priceChange?.h24),
           };
-          solPriceCache = { atMs: now, value };
-          return { ...value };
         }
       }
     }
-    return { solPriceUsd: fallback, solChange1hPct: null, solChange24hPct: null };
+    solPriceCache = { atMs: now, value };
+    return { ...value };
   }
 
   return {
