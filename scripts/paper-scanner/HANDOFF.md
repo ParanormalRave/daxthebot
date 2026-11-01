@@ -24,3 +24,9 @@ IF A MODEL SAYS "NOT IN THE SPEC": grep -n "<word>" scripts/paper-scanner/SPEC.m
 Edit only the file you were asked to. Never touch approved files. No network while coding. Never import from src/, never read .env or wallet code. One file edit, one node --check, then report exports, rules checked, ambiguities, spec doubts, and STOP.
 Never change a test expectation to match code. Verify a model's claim about a bug with your own arithmetic first.
 Scripts use relative paths: run from the project folder. /tmp is wiped on restart: keep probes in data/paper-scanner/probes/ and tests in scripts/paper-scanner/tests/.
+
+## Update 2026-11-01
+Done and approved: util, config (plus 3 RugCheck retry keys), state, logger, filters, paperEngine, selftest, security, http, discovery, watchlist, summarize.
+main.js: DeepSeek draft exists, NOT reviewed. Next: reviewer reads it, writes the end-to-end test (fake market and clock), then --selftest, --dry-config, --once, one-hour supervised run, git tag run1-start, real run.
+Planned next: alerts.js (annotation only), a read-only /scanner status command in Dax, and a real-money withdrawal command (separate wallet security review first).
+Watch in the supervised run: missing-data rate (counted per evaluation, may be inflated by repeated checks), tracked-token cap pressure.
