@@ -121,7 +121,7 @@ function classifyDexId(value) {
 
 // Return the Gecko dex id to record when it belongs to the launchpad list, else null
 function launchpadDexIdFor(observation, config) {
-  const dexId = trimmedOrNull(observation?.dexId);
+  const dexId = trimmedOrNull(observation?.geckoDexId);
   if (dexId === null) return null;
   const classified = classifyDexId(dexId);
   const listed = Array.isArray(config?.watchlist?.launchpadDexIdsRecordOnly)
@@ -616,10 +616,11 @@ export async function createScanner(deps = {}) {
 
   // Evaluate one ready candidate through filter, affordability, security and entry
   async function evaluateCandidate(mint, pair, nowMs, sol) {
+    const solPrice = positiveOrNull(sol?.solPriceUsd);
+    if (solPrice === null) return;
     if (currentStopReason(nowMs) !== 'NONE') return;
     const entry = isObject(state.watchlist) ? state.watchlist[mint] : null;
     if (!isObject(entry)) return;
-    if (positiveOrNull(sol?.solPriceUsd) === null) return;
 
     const filter = evaluateEntryFilter(pair, config, nowMs);
     bump(state, 'candidateEvaluations');
@@ -629,7 +630,7 @@ export async function createScanner(deps = {}) {
     let missingData = filter.missingData === true;
     let securityStatus = isObject(entry.security) ? entry.security.status ?? 'none' : 'none';
 
-    if (filter.passed === true && canAfford(state, config, mint, sol)) {
+    if (filter.passed === true && canAfford(state, config, mint, solPrice)) {
       const security = await runSecurityFlow(entry, pair, nowMs);
       securityStatus = security.status;
       if (security.unavailable === true) missingData = true;
@@ -641,18 +642,26 @@ export async function createScanner(deps = {}) {
     if (filter.passed !== true) return;
     if (securityStatus !== 'passed') return;
     if (currentStopReason(nowMs) !== 'NONE') return;
-    if (!canAfford(state, config, mint, sol)) return;
+    if (!canAfford(state, config, mint, solPrice)) return;
 
     const prices = Array.isArray(entry.recentPrices) ? entry.recentPrices : [];
     if (prices.length === 0) return;
     const liquidityUsd = numOrNull(pair?.liquidity?.usd);
-    const fill = computeBuyFill(prices, liquidityUsd, config.paper.tradeSizeUsd, config, sol);
+    const fill = computeBuyFill(prices, liquidityUsd, config.paper.tradeSizeUsd, config, solPrice);
     if (fill === null) return;
 
     const position = openPosition(state, mint, pair.pairAddress, fill, liquidityUsd, nowMs);
     position.discoverySource = trimmedOrNull(entry.firstSource);
     position.dexId = trimmedOrNull(pair?.dexId);
-    markInPosition(state, mint, nowMs);
+    try {
+      markInPosition(state, mint, nowMs);
+    } catch (err) {
+      bump(state, 'entryStateErrors');
+      tickContext.logger.logFatal(
+        'markInPosition failed',
+        isNonEmptyString(err?.name) ? err.name : 'Error',
+      );
+    }
 
     tickContext.logger.logTrade({
       event: 'entry',
@@ -661,6 +670,10 @@ export async function createScanner(deps = {}) {
       pairAddress: trimmedOrNull(position.pairAddress),
       discoverySource: position.discoverySource,
       dexId: position.dexId,
+      fillPrice: fill.fillPrice,
+      liquidityUsd,
+      cashDebitUsd: fill.cashDebit,
+      costBasisUsd: fill.costBasisUsd,
     });
     syncAppendFailures();
     recordEquity(state, equityPoint(state), isoFromMs(nowMs));
@@ -798,68 +811,74 @@ export async function createScanner(deps = {}) {
           const updated = evaluated.position;
           state.positions[mint] = updated;
 
-          recordSnapshots(state, config, mint, pair, nowMs, tickContext.logger.logSnapshot);
+          try {
+            if (evaluated.decision.type === 'HOLD_UNKNOWN') {
+              bump(state, 'transientBadLiquidityReadings');
+            }
+            if (evaluated.decision.type !== 'EXIT') continue;
 
-          if (evaluated.decision.type === 'HOLD_UNKNOWN') {
-            bump(state, 'transientBadLiquidityReadings');
-          }
-          if (evaluated.decision.type !== 'EXIT') continue;
+            const decision = evaluated.decision;
+            const liquidity = numOrNull(obs.liquidityUsd);
+            if (decision.exitKind !== 'RUG' && !(liquidity !== null && liquidity > 0)) continue;
+            if (solPrice === null) continue;
 
-          const decision = evaluated.decision;
-          const liquidity = numOrNull(obs.liquidityUsd);
-          if (decision.exitKind !== 'RUG' && !(liquidity !== null && liquidity > 0)) continue;
-          if (solPrice === null) continue;
+            let fill = null;
+            if (decision.exitKind === 'RUG') {
+              fill = computeRugFill(updated.costBasisRemainingUsd, config, solPrice);
+            } else {
+              fill = computeSellFill(
+                updated.qtyRemaining * decision.fraction,
+                updated.priceHistory,
+                liquidity,
+                decision.exitKind,
+                config,
+                solPrice,
+              );
+            }
+            if (!isObject(fill)) continue;
 
-          let fill = null;
-          if (decision.exitKind === 'RUG') {
-            fill = computeRugFill(updated.costBasisRemainingUsd, config, solPrice);
-          } else {
-            fill = computeSellFill(
-              updated.qtyRemaining * decision.fraction,
-              updated.priceHistory,
-              liquidity,
-              decision.exitKind,
-              config,
-              solPrice,
+            const closed = closeFraction(
+              state,
+              updated,
+              decision.fraction,
+              fill,
+              decision.reason,
+              isoFromMs(nowMs),
             );
-          }
-          if (!isObject(fill)) continue;
+            const entry = isObject(state.watchlist) ? state.watchlist[mint] : null;
+            tickContext.logger.logTrade({
+              event: closed.isFullClose === true ? 'exit' : 'partial_exit',
+              positionId: `${mint}:${updated.entryAtMs}`,
+              mint,
+              pairAddress:
+                trimmedOrNull(updated.pairAddress) ?? trimmedOrNull(entry?.ammPair?.pairAddress),
+              discoverySource:
+                trimmedOrNull(updated.discoverySource) ?? trimmedOrNull(entry?.firstSource),
+              dexId: trimmedOrNull(updated.dexId) ?? trimmedOrNull(entry?.ammPair?.dexId),
+              exitReason: decision.reason,
+              fraction: decision.fraction,
+              proceedsUsd: round(closed.proceeds, 6),
+              pnlUsd: round(closed.pnlUsd, 6),
+            });
 
-          const closed = closeFraction(
-            state,
-            updated,
-            decision.fraction,
-            fill,
-            decision.reason,
-            isoFromMs(nowMs),
-          );
-          const entry = isObject(state.watchlist) ? state.watchlist[mint] : null;
-          tickContext.logger.logTrade({
-            event: closed.isFullClose === true ? 'exit' : 'partial_exit',
-            positionId: `${mint}:${updated.entryAtMs}`,
-            mint,
-            pairAddress:
-              trimmedOrNull(updated.pairAddress) ?? trimmedOrNull(entry?.ammPair?.pairAddress),
-            discoverySource:
-              trimmedOrNull(updated.discoverySource) ?? trimmedOrNull(entry?.firstSource),
-            dexId: trimmedOrNull(updated.dexId) ?? trimmedOrNull(entry?.ammPair?.dexId),
-            exitReason: decision.reason,
-            fraction: decision.fraction,
-            proceedsUsd: round(closed.proceeds, 6),
-            pnlUsd: round(closed.pnlUsd, 6),
-          });
-
-          if (closed.isFullClose === true) {
+            if (closed.isFullClose === true) {
+              try {
+                markClosed(state, mint, nowMs);
+              } catch {
+                // An entry that is already inactive needs no second transition
+              }
+            }
+            syncAppendFailures();
+            checkRentInvariant(state);
+            recordEquity(state, equityPoint(state), isoFromMs(nowMs));
+            persist(nowMs);
+          } finally {
             try {
-              markClosed(state, mint, nowMs);
+              recordSnapshots(state, config, mint, pair, nowMs, tickContext.logger.logSnapshot);
             } catch {
-              // An entry that is already inactive needs no second transition
+              bump(state, 'snapshotErrors');
             }
           }
-          syncAppendFailures();
-          checkRentInvariant(state);
-          recordEquity(state, equityPoint(state), isoFromMs(nowMs));
-          persist(nowMs);
         } catch {
           bump(state, 'positionErrors');
         }
@@ -917,6 +936,7 @@ export async function createScanner(deps = {}) {
     if (reason !== 'NONE' && openPositionCount(state) === 0) {
       if (!once) {
         try {
+          persist(nowMs);
           const report = await summarize(config, { nowIso: isoFromMs(nowMs) });
           atomicWriteJson(config.paths.summaryFile, report);
         } catch (err) {
