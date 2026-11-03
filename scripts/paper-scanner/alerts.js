@@ -56,6 +56,7 @@ export function validateThresholds(obj) {
 
   const api = checkObject(errors, 'api_failure_rate', obj.api_failure_rate);
   if (api !== null) {
+    // The caller supplies 15-minute figures (apiRequests15m/apiFailures15m).
     checkNumber(errors, 'api_failure_rate.windowMinutes', api.windowMinutes, { exclusiveMin: 0 });
     checkNumber(errors, 'api_failure_rate.maxFailurePercent', api.maxFailurePercent, { min: 0, max: 100 });
     checkNumber(errors, 'api_failure_rate.minRequests', api.minRequests, { min: 0 });
@@ -144,7 +145,7 @@ export function evaluateAlerts(input, thresholds, memory) {
   }
 
   const appendFailures = numOrNull(source.appendFailures);
-  if (appendFailures !== null && appendFailures > nextMemory.lastAppendFailures) {
+  if (th.append_failures.alertOnAnyNew && appendFailures !== null && appendFailures > nextMemory.lastAppendFailures) {
     candidates.push({
       type: 'append_failures',
       severity: 'critical',
@@ -192,7 +193,7 @@ export function evaluateAlerts(input, thresholds, memory) {
   }
 
   const unknownDexIdCount = numOrNull(source.unknownDexIdCount);
-  if (unknownDexIdCount !== null && unknownDexIdCount > nextMemory.lastUnknownDexIdCount) {
+  if (th.unknown_dex_id.alertOnAnyNew && unknownDexIdCount !== null && unknownDexIdCount > nextMemory.lastUnknownDexIdCount) {
     candidates.push({
       type: 'unknown_dex_id',
       severity: 'info',
