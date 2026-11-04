@@ -374,6 +374,12 @@ You explain things clearly, think like an engineer, and talk like a cool friend 
 
 `;
 const OwnerId = Number(process.env.OwnerId);
+const parseIds = (value) =>
+  String(value ?? "")
+    .split(",")
+    .map((s) => Number(s.trim()))
+    .filter((n) => Number.isSafeInteger(n) && n > 0);
+const ViewerIds = new Set(parseIds(process.env.ScannerViewerIds));
 const dates = new Date();
 const hours = dates.getHours();
 let time;
@@ -384,13 +390,20 @@ if (hours < 12) {
 } else {
   time = "Evening";
 }
-
 bot.use((ctx, next) => {
   const isOwner = ctx.from?.id === OwnerId;
-  console.log(OwnerId);
 
   if (ctx.message?.text === "/start") {
     return ctx.reply(`Good ${time} ${isOwner ? "Rave" : "Stranger 👀"} 😒`);
+  }
+
+  if (ctx.message?.text?.trim() === "/myid") {
+    return ctx.reply(`Your Telegram ID: ${ctx.from?.id}`);
+  }
+
+  const isScannerCommand = /^\/scanner(@\w+)?$/i.test(ctx.message?.text?.trim() ?? "");
+  if (!isOwner && isScannerCommand && ctx.chat?.type === "private" && ViewerIds.has(ctx.from?.id)) {
+    return next();
   }
 
   if (!isOwner) {
@@ -444,13 +457,29 @@ bot.command("positions", showPositions);
 bot.command("sell", showPositions);
 
 bot.command("scanner", async (ctx) => {
-  if (ctx.from?.id !== OwnerId) return;
+  if (ctx.from?.id !== OwnerId && !ViewerIds.has(ctx.from?.id)) return;
   await ctx.reply(getScannerStatusText());
 });
 
-startScannerWatch((text) => bot.telegram.sendMessage(OwnerId, text), {
-  enabled: process.env.SCANNER_WATCH !== "off",
-});
+const channelId = Number(process.env.ScannerChannelId);
+const scannerRecipients = () => [
+  OwnerId,
+  ...ViewerIds,
+  ...(Number.isSafeInteger(channelId) && channelId !== 0 ? [channelId] : []),
+];
+
+startScannerWatch(
+  async (text) => {
+    for (const id of scannerRecipients()) {
+      try {
+        await bot.telegram.sendMessage(id, text);
+      } catch (err) {
+        console.error("scanner notify failed for one recipient:", err.message);
+      }
+    }
+  },
+  { enabled: process.env.SCANNER_WATCH !== "off" },
+);
 
 bot.command("chat", async (ctx) => {
   await setMode(ctx.chat.id, "chat");
@@ -713,10 +742,10 @@ bot.action("mode_trading", async (ctx) => {
 bot.action("show_buy", async (ctx) => {
   await ctx.answerCbQuery();
   const acct = await accountSummary(ctx);
-  return ctx.reply(
-    `💰 <b>Buy</b>\n${esc(acct.line)}\n\nPick an amount:`,
-    { parse_mode: "HTML", ...Markup.inlineKeyboard(buyRows()) },
-  );
+  return ctx.reply(`💰 <b>Buy</b>\n${esc(acct.line)}\n\nPick an amount:`, {
+    parse_mode: "HTML",
+    ...Markup.inlineKeyboard(buyRows()),
+  });
 });
 
 bot.action("buy_custom", async (ctx) => {
