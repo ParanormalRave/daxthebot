@@ -1,6 +1,6 @@
 {
   "strategyName": "dax-paper-scanner",
-  "version": "1.4.0-paper",
+  "version": "1.5.0-paper",
   "mode": "PAPER_ONLY",
   "paths": {
     "stateFile": "data/paper-scanner/state.json",
@@ -92,7 +92,7 @@
     "rejectedRecheckMinutes": 10
   },
   "paper": {
-    "startingCashUsd": 5.0,
+    "startingCashUsd": 50.0,
     "tradeSizeUsd": 1.7,
     "maxConcurrentPositions": 2,
     "minSolGasBufferUsd": 0.6,
@@ -143,7 +143,7 @@
     "minExpectancyUsdPerTrade": 0.12,
     "minProfitFactor": 1.35,
     "maxRugRatePercent": 20,
-    "minBalanceFloorUsd": 3.00,
+    "minBalanceFloorUsd": 30.00,
    "maxMissingDataRejectRatePercent": 50
  }
 }
