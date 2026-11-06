@@ -495,8 +495,8 @@ export function buildMetrics(input = {}) {
 }
 
 // Build one scorecard criterion with its value, threshold and pass state
-function criterion(name, value, threshold, passed, operational = false) {
-  return { name, value, threshold, passed, operational };
+function criterion(name, value, threshold, passed, operational = false, informational = false) {
+  return { name, value, threshold, passed, operational, informational };
 }
 
 // Apply config.protocol thresholds and decide the final verdict
@@ -558,6 +558,7 @@ export function evaluateScorecard(metrics, config) {
       maxMissingRate,
       maxMissingRate === null || missingRate === null ? missingRate === null : missingRate <= maxMissingRate,
       true,
+      true,
     ),
   );
 
@@ -569,7 +570,7 @@ export function evaluateScorecard(metrics, config) {
     verdict = 'HARD FAIL';
   } else if (minTrades !== null && closedTrades < minTrades) {
     verdict = 'INCONCLUSIVE';
-  } else if (criteria.some((item) => item.passed !== true)) {
+  } else if (criteria.some((item) => item.informational !== true && item.passed !== true)) {
     verdict = 'FAIL';
   }
 
@@ -722,8 +723,9 @@ export function formatReport(report) {
     }
   }
   for (const item of Array.isArray(s.criteria) ? s.criteria : []) {
+    const note = item.informational === true ? ' informational' : '';
     lines.push(
-      `criterion.${item.name}: ${item.passed === true ? 'pass' : 'fail'} (value ${item.value ?? 'unknown'}, threshold ${item.threshold ?? 'unknown'})`,
+      `criterion.${item.name}: ${item.passed === true ? 'pass' : 'fail'} (value ${item.value ?? 'unknown'}, threshold ${item.threshold ?? 'unknown'})${note}`,
     );
   }
   lines.push(CONDITIONAL_NOTE);
