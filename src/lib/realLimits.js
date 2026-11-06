@@ -35,8 +35,8 @@ export async function releaseSpend(userId, sol) {
 }
 
 // one real trade at a time per user (blocks double taps)
-export async function acquireTradeLock(userId) {
-  const r = await redis.set(`real:lock:${userId}`, "1", { nx: true, ex: 90 });
+export async function acquireTradeLock(userId) {  
+  const r = await redis.set(`real:lock:${userId}`, "1", { nx: true, ex: 180 });
   return r === "OK";
 }
 export async function releaseTradeLock(userId) {
