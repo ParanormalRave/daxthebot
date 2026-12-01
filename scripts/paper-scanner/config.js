@@ -2,6 +2,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { sha256, isNonEmptyString, numOrNull, positiveOrNull } from "./util.js";
 
+// ===========================================================================
+// CONFIG EDIT TRACE
+// 2026-11-01 — added security retry keys for SPEC.md M1.
+// Numbers traced from SPEC.md M1: retryMinGapSec 60, maxUnavailableRetries 3,
+// rejectedRecheckMinutes 10 (live values in data/paper-scanner/config.json).
+// Schema edit: search "SECURITY RETRY KEYS (schema)".
+// Validation edit: search "SECURITY RETRY KEYS (validation)".
+// ===========================================================================
+
 // Schema of expected keys and exact primitive types
 export const KNOWN_CONFIG_KEYS = {
   strategyName: "string",
@@ -89,6 +98,17 @@ export const KNOWN_CONFIG_KEYS = {
     maxSingleHolderPercent: "number",
     minLpLockedOrBurnedPercent: "number",
     saveFirstNRawReports: "number",
+
+
+
+    // -----------------------------------------------------------------------
+    // SECURITY RETRY KEYS (schema) — 2026-11-01, SPEC.md M1.
+    // Values: retryMinGapSec 60 | maxUnavailableRetries 3 | rejectedRecheckMinutes 10.
+    // -----------------------------------------------------------------------
+    retryMinGapSec: "number",
+    maxUnavailableRetries: "number",
+    rejectedRecheckMinutes: "number",
+    // ---------------------- SECURITY RETRY KEYS (schema) end ----------------
   },
   paper: {
     startingCashUsd: "number",
@@ -337,6 +357,29 @@ export function validateConfig(config) {
       `security.unknownAuthorityAction must be "reject_and_log", got ${config.security?.unknownAuthorityAction}`,
     );
   }
+  // -------------------------------------------------------------------------
+  // SECURITY RETRY KEYS (validation) — 2026-11-01, SPEC.md M1.
+  // Numbers: retryMinGapSec >= 1 (live 60); maxUnavailableRetries integer
+  // 0..10 (live 3); rejectedRecheckMinutes >= 1 (live 10).
+  // -------------------------------------------------------------------------
+  const retryMinGapSec = numOrNull(config.security?.retryMinGapSec);
+  if (retryMinGapSec === null || retryMinGapSec < 1) {
+    errors.push("security.retryMinGapSec must be >= 1");
+  }
+  const maxUnavailableRetries = numOrNull(config.security?.maxUnavailableRetries);
+  if (
+    !Number.isInteger(maxUnavailableRetries) ||
+    maxUnavailableRetries < 0 ||
+    maxUnavailableRetries > 10
+  ) {
+    errors.push("security.maxUnavailableRetries must be an integer between 0 and 10");
+  }
+  const rejectedRecheckMinutes = numOrNull(config.security?.rejectedRecheckMinutes);
+  if (rejectedRecheckMinutes === null || rejectedRecheckMinutes < 1) {
+    errors.push("security.rejectedRecheckMinutes must be >= 1");
+  }
+  // ------------------- SECURITY RETRY KEYS (validation) end ----------------
+  // -------------------------------------------------------------------------
   if (config.paper?.fillModel !== "worse_of_last_two_observed_prices") {
     errors.push(
       `paper.fillModel must be "worse_of_last_two_observed_prices", got ${config.paper?.fillModel}`,
