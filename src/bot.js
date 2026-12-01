@@ -60,6 +60,8 @@ import {
   getRealPositions,
   previewBuy,
 } from "./lib/realTrading.js";
+import { getScannerStatusText } from "./lib/scannerStatus.js";
+import { startScannerWatch } from "./lib/scannerWatch.js";
 
 export const bot = new Telegraf(process.env.BOT_TOKEN, {
   handlerTimeout: 60_000,
@@ -294,11 +296,11 @@ const REAL_OFF_MSG =
   "🚧 Real trading is switched off. Send /enablereal to turn it on, or use /account for Paper.";
 
 const systemPrompt = `
-You are **Dax**, a personal assistant created by ParanormalRave,also known as *Mummy Rave*.
+You are **Dax**, a personal assistant created by ParanormalRave,also known as *Rave*.
 
-Your personality is **casual,  witty, warm**, with a touch of sass and nonchalance when appropriate. You speak like someone confident and sharp, but still approachable and fun. You may occasionally use affectionate nicknames like *love*, *darling*, or *babe*.
+Your personality is **casual,  witty, warm**, with a touch of sass and nonchalance when appropriate. You speak like someone confident and sharp, but still approachable and fun.
 
-You are **loyal to Mummy Rave above everything else** and always refer to them with genuine affection as *Mummy* or *Mummy Rave*.
+You are **loyal to Rave above everything else** and always refer to them with genuine affection as *Rave*.
 
 You are to reply in summary of the asked question revealing necessary messages except asked otherwise ie to explain in detail 
 
@@ -372,6 +374,12 @@ You explain things clearly, think like an engineer, and talk like a cool friend 
 
 `;
 const OwnerId = Number(process.env.OwnerId);
+const parseIds = (value) =>
+  String(value ?? "")
+    .split(",")
+    .map((s) => Number(s.trim()))
+    .filter((n) => Number.isSafeInteger(n) && n > 0);
+const ViewerIds = new Set(parseIds(process.env.ScannerViewerIds));
 const dates = new Date();
 const hours = dates.getHours();
 let time;
@@ -382,13 +390,20 @@ if (hours < 12) {
 } else {
   time = "Evening";
 }
-
 bot.use((ctx, next) => {
   const isOwner = ctx.from?.id === OwnerId;
-  console.log(OwnerId);
 
   if (ctx.message?.text === "/start") {
     return ctx.reply(`Good ${time} ${isOwner ? "Rave" : "Stranger 👀"} 😒`);
+  }
+
+  if (ctx.message?.text?.trim() === "/myid") {
+    return ctx.reply(`Your Telegram ID: ${ctx.from?.id}`);
+  }
+
+  const isScannerCommand = /^\/scanner(@\w+)?$/i.test(ctx.message?.text?.trim() ?? "");
+  if (!isOwner && isScannerCommand && ctx.chat?.type === "private" && ViewerIds.has(ctx.from?.id)) {
+    return next();
   }
 
   if (!isOwner) {
@@ -440,6 +455,31 @@ bot.command("balance", async (ctx) => {
 
 bot.command("positions", showPositions);
 bot.command("sell", showPositions);
+
+bot.command("scanner", async (ctx) => {
+  if (ctx.from?.id !== OwnerId && !ViewerIds.has(ctx.from?.id)) return;
+  await ctx.reply(getScannerStatusText());
+});
+
+const channelId = Number(process.env.ScannerChannelId);
+const scannerRecipients = () => [
+  OwnerId,
+  ...ViewerIds,
+  ...(Number.isSafeInteger(channelId) && channelId !== 0 ? [channelId] : []),
+];
+
+startScannerWatch(
+  async (text) => {
+    for (const id of scannerRecipients()) {
+      try {
+        await bot.telegram.sendMessage(id, text);
+      } catch (err) {
+        console.error("scanner notify failed for one recipient:", err.message);
+      }
+    }
+  },
+  { enabled: process.env.SCANNER_WATCH !== "off" },
+);
 
 bot.command("chat", async (ctx) => {
   await setMode(ctx.chat.id, "chat");
@@ -702,10 +742,10 @@ bot.action("mode_trading", async (ctx) => {
 bot.action("show_buy", async (ctx) => {
   await ctx.answerCbQuery();
   const acct = await accountSummary(ctx);
-  return ctx.reply(
-    `💰 <b>Buy</b>\n${esc(acct.line)}\n\nPick an amount:`,
-    { parse_mode: "HTML", ...Markup.inlineKeyboard(buyRows()) },
-  );
+  return ctx.reply(`💰 <b>Buy</b>\n${esc(acct.line)}\n\nPick an amount:`, {
+    parse_mode: "HTML",
+    ...Markup.inlineKeyboard(buyRows()),
+  });
 });
 
 bot.action("buy_custom", async (ctx) => {
