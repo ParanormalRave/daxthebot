@@ -1,0 +1,21 @@
+# R4 recorder as its own systemd service, separate from the pm2-managed bot and scanner.
+# Install:  sudo cp deploy/dax-recorder.service /etc/systemd/system/
+#           sudo systemctl daemon-reload && sudo systemctl enable --now dax-recorder
+# If you upgrade Node, update the node path in ExecStart (find it with: which node).
+[Unit]
+Description=Dax R4 recorder (records new Solana tokens to SQLite)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=boxd
+WorkingDirectory=/home/boxd/daxthebot
+ExecStart=/home/boxd/.nvm/versions/node/v24.22.3/bin/node --disable-warning=ExperimentalWarning scripts/recorder/recorder.js
+Restart=always
+RestartSec=10
+TimeoutStopSec=60
+Nice=5
+
+[Install]
+WantedBy=multi-user.target

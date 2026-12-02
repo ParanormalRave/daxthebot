@@ -12,7 +12,14 @@
     "paper:selftest": "node scripts/paper-scanner/main.js --selftest",
     "paper:dry-config": "node scripts/paper-scanner/main.js --dry-config",
     "paper:once": "node scripts/paper-scanner/main.js --once",
-    "paper:summarize": "node scripts/paper-scanner/summarize-cli.js"
+    "paper:summarize": "node scripts/paper-scanner/summarize-cli.js",
+    "recorder": "node --disable-warning=ExperimentalWarning scripts/recorder/recorder.js",
+    "recorder:once": "node --disable-warning=ExperimentalWarning scripts/recorder/recorder.js --once",
+    "recorder:status": "node --disable-warning=ExperimentalWarning scripts/recorder/recorder.js --status",
+    "recorder:backup": "node --disable-warning=ExperimentalWarning scripts/recorder/backup.js",
+    "recorder:pull": "node --disable-warning=ExperimentalWarning scripts/recorder/pull.js",
+    "recorder:restore": "node --disable-warning=ExperimentalWarning scripts/recorder/restore.js",
+    "recorder:test": "node --disable-warning=ExperimentalWarning --test scripts/recorder/tests/recorder.test.mjs"
   },
   "keywords": [],
   "author": "",

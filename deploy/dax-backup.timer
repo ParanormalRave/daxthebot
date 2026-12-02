@@ -1,0 +1,12 @@
+# Runs dax-backup.service every 6 hours (00:05, 06:05, 12:05, 18:05 UTC).
+# Persistent=true: if the box was asleep or off at a run time, it runs as soon as it is back.
+[Unit]
+Description=Every 6 hours: back up the Dax recorder database
+
+[Timer]
+OnCalendar=*-*-* 00/6:05:00
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target
