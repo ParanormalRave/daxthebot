@@ -622,6 +622,14 @@ export async function createScanner(deps = {}) {
     const entry = isObject(state.watchlist) ? state.watchlist[mint] : null;
     if (!isObject(entry)) return;
 
+    // Market-regime pause: no new entries while SOL is falling (unknown SOL change does not block)
+    const minSol1h = numOrNull(config.entryFilter?.minSolChange1hPct);
+    const sol1h = numOrNull(sol?.solChange1hPct);
+    if (minSol1h !== null && sol1h !== null && sol1h < minSol1h) {
+      bump(state, 'solTrendPausedEvaluations');
+      return;
+    }
+
     const filter = evaluateEntryFilter(pair, config, nowMs);
     bump(state, 'candidateEvaluations');
     const failedRules = Array.isArray(filter.failedRules) ? filter.failedRules : [];

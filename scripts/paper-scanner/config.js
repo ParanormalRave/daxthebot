@@ -75,6 +75,8 @@ export const KNOWN_CONFIG_KEYS = {
     fdvUsd: { min: "number", max: "number" },
     maxFdvToLiquidityRatio: "number",
     minVolume1hToLiquidityRatio: "number",
+    // Pause new entries while SOL is falling: skip when SOL 1h change % is below this. -100 = off.
+    minSolChange1hPct: "number",
     volumeUsd: { min5m: "number", min1h: "number" },
     minBuys5m: "number",
     minBuyToSellRatio5m: "number",

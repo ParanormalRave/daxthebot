@@ -72,8 +72,9 @@ let fr = null;
 try { fr = checkSecurity(deepFreeze(clean()), deepFreeze(structuredClone(config)), deepFreeze({ pairAddress: 'POOL' })); } catch { threw = true; }
 check('13 frozen inputs are not mutated (still passes, no throw)', threw === false && fr !== null && fr.passed === true);
 
-check('14a saves raw reports while the counter is under the limit', shouldSaveRaw({ counters: { rugCheckRawReportsSaved: 24 } }, config) === true);
-check('14b stops at the limit', shouldSaveRaw({ counters: { rugCheckRawReportsSaved: 25 } }, config) === false);
+const rawLimit = config.security.saveFirstNRawReports;
+check('14a saves raw reports while the counter is under the limit', shouldSaveRaw({ counters: { rugCheckRawReportsSaved: rawLimit - 1 } }, config) === true);
+check('14b stops at the limit', shouldSaveRaw({ counters: { rugCheckRawReportsSaved: rawLimit } }, config) === false);
 check('14c a missing counter counts as 0', shouldSaveRaw({ counters: {} }, config) === true);
 
 console.log('--- new behavior (15-17 and 19 and 20a/20d need DeepSeek\'s edit) ---');
