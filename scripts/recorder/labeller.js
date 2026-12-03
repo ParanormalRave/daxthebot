@@ -12,6 +12,8 @@ import { DEFAULTS, labelToken, regimeOf } from './labels.js';
 
 const SRC = process.argv[2] || 'data/recorder/recorder.db';
 const OUT = process.argv[3] || path.join(path.dirname(SRC), 'labels.db');
+// Small JSON summary next to labels.db; the Dax /scanner command shows it in Telegram
+const SUMMARY = path.join(path.dirname(OUT), 'labels-summary.json');
 
 const LABEL_SCHEMA = `
 CREATE TABLE labels (
@@ -76,9 +78,13 @@ function main() {
   out.exec('COMMIT');
   src.close();
 
-  printSummary(out);
+  const summary = printSummary(out);
   out.close();
   fs.renameSync(tmp, OUT);
+  summary.generatedAt = new Date(nowMs).toISOString();
+  summary.labelledTokens = n;
+  fs.writeFileSync(`${SUMMARY}.tmp`, JSON.stringify(summary, null, 2));
+  fs.renameSync(`${SUMMARY}.tmp`, SUMMARY);
   console.log(`\nwrote ${n} labels to ${OUT} in ${((Date.now() - started) / 1000).toFixed(0)} s`);
 }
 
@@ -89,18 +95,27 @@ function printSummary(db) {
       100.0 * AVG(rugged) AS rug, 100.0 * AVG(crashed) AS crash, 100.0 * AVG(down28_min IS NOT NULL) AS stop28
     FROM labels WHERE p0 IS NOT NULL AND window_complete = 1 ${where}`);
   const line = (name, r) => console.log(`${name.padEnd(24)} ${String(r.n).padStart(7)} ${pct(r.x2).padStart(8)} ${pct(r.x2first).padStart(12)} ${pct(r.rug).padStart(7)} ${pct(r.crash).padStart(7)} ${pct(r.stop28).padStart(8)}`);
+  const round = (r) => ({ n: r.n, x2: r.x2 === null ? null : +r.x2.toFixed(1), x2first: r.x2first === null ? null : +r.x2first.toFixed(1),
+    rug: r.rug === null ? null : +r.rug.toFixed(1), crash: r.crash === null ? null : +r.crash.toFixed(1), stop28: r.stop28 === null ? null : +r.stop28.toFixed(1) });
+  const summary = { all: null, partial: 0, regimes: {}, dexes: {} };
   const all = q('').get();
-  const partial = db.prepare('SELECT COUNT(*) AS n FROM labels WHERE window_complete = 0').get().n;
-  console.log(`\ncomplete tokens only (${partial} still being followed are left out)`);
+  summary.all = round(all);
+  summary.partial = db.prepare('SELECT COUNT(*) AS n FROM labels WHERE window_complete = 0').get().n;
+  console.log(`\ncomplete tokens only (${summary.partial} still being followed are left out)`);
   console.log(`${'group'.padEnd(24)} ${'tokens'.padStart(7)} ${'hit 2x'.padStart(8)} ${'2x b4 -28%'.padStart(12)} ${'rugged'.padStart(7)} ${'crash'.padStart(7)} ${'hit -28'.padStart(8)}`);
   line('all', all);
   for (const g of ['bear', 'flat', 'bull', 'unknown']) {
     const r = q('AND regime = ?').get(g);
-    if (r.n > 0) line(`market: ${g}`, r);
+    if (r.n > 0) { line(`market: ${g}`, r); summary.regimes[g] = round(r); }
   }
   const dexes = db.prepare(`SELECT COALESCE(dex_id,'?') AS d, COUNT(*) AS n FROM labels
     WHERE p0 IS NOT NULL AND window_complete = 1 GROUP BY 1 ORDER BY n DESC LIMIT 8`).all();
-  for (const d of dexes) line(`dex: ${d.d}`, q(d.d === '?' ? 'AND dex_id IS NULL' : 'AND dex_id = ?').get(...(d.d === '?' ? [] : [d.d])));
+  for (const d of dexes) {
+    const r = q(d.d === '?' ? 'AND dex_id IS NULL' : 'AND dex_id = ?').get(...(d.d === '?' ? [] : [d.d]));
+    line(`dex: ${d.d}`, r);
+    summary.dexes[d.d] = round(r);
+  }
+  return summary;
 }
 
 try {

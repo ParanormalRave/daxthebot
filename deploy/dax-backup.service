@@ -1,4 +1,4 @@
-# One recorder backup run: new data since the last run -> Supabase Storage, weekly folders.
+# One recorder backup run: new data since the last run -> Supabase Storage, then a labeller run.
 # Triggered every 6 hours by dax-backup.timer. Run one now with: sudo systemctl start dax-backup
 [Unit]
 Description=Dax recorder backup to Supabase Storage
@@ -10,4 +10,6 @@ Type=oneshot
 User=boxd
 WorkingDirectory=/home/boxd/daxthebot
 ExecStart=/home/boxd/.nvm/versions/node/v24.22.3/bin/node --disable-warning=ExperimentalWarning scripts/recorder/backup.js
+# Then refresh the outcome labels (labels.db + labels-summary.json for /scanner); "-" = a labeller failure does not mark the backup failed
+ExecStart=-/home/boxd/.nvm/versions/node/v24.22.3/bin/node --disable-warning=ExperimentalWarning scripts/recorder/labeller.js
 Nice=10
