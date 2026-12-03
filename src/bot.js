@@ -380,21 +380,25 @@ const parseIds = (value) =>
     .map((s) => Number(s.trim()))
     .filter((n) => Number.isSafeInteger(n) && n > 0);
 const ViewerIds = new Set(parseIds(process.env.ScannerViewerIds));
-const dates = new Date();
-const hours = dates.getHours();
-let time;
-if (hours < 12) {
-  time = "Morning";
-} else if (hours < 17) {
-  time = "Afternoon";
-} else {
-  time = "Evening";
+function greetingFor(date = new Date()) {
+  const hour = Number(
+    new Intl.DateTimeFormat("en-GB", {
+      hour: "numeric",
+      hourCycle: "h23",
+      timeZone: process.env.BOT_TZ || "Africa/Lagos",
+    }).format(date),
+  );
+  if (hour < 12) return "Morning";
+  if (hour < 17) return "Afternoon";
+  return "Evening";
 }
 bot.use((ctx, next) => {
   const isOwner = ctx.from?.id === OwnerId;
 
   if (ctx.message?.text === "/start") {
-    return ctx.reply(`Good ${time} ${isOwner ? "Rave" : "Stranger 👀"} 😒`);
+    return ctx.reply(
+      `Good ${greetingFor()} ${isOwner ? "Rave" : "Stranger 👀"} 😒`,
+    );
   }
 
   if (ctx.message?.text?.trim() === "/myid") {
