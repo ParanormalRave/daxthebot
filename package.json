@@ -19,7 +19,7 @@
     "recorder:backup": "node --disable-warning=ExperimentalWarning scripts/recorder/backup.js",
     "recorder:pull": "node --disable-warning=ExperimentalWarning scripts/recorder/pull.js",
     "recorder:restore": "node --disable-warning=ExperimentalWarning scripts/recorder/restore.js",
-    "recorder:test": "node --disable-warning=ExperimentalWarning --test scripts/recorder/tests/recorder.test.mjs"
+    "recorder:test": "node --disable-warning=ExperimentalWarning --test scripts/recorder/tests/recorder.test.mjs scripts/recorder/tests/retention.test.mjs"
   },
   "keywords": [],
   "author": "",

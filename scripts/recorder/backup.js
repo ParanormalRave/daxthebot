@@ -2,7 +2,8 @@
 // Each run uploads only what is NEW since the last successful run (an incremental chunk),
 // gzipped and split into parts under the free plan's 50 MB file limit, into a weekly folder:
 //   recorder-backups/week-2026-W49/20261202T0605Z_s1-540000.db.gz.part00
-// Only the newest KEEP_WEEKS week folders stay in Supabase; your laptop keeps everything.
+// Supabase keeps only the last RECORDER_KEEP_DAYS days (default 3), and only deletes chunks
+// your laptop has already pulled (see retention.js); your laptop keeps everything.
 //
 // Usage (from the project folder):  node scripts/recorder/backup.js
 import 'dotenv/config';
@@ -11,10 +12,12 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
 import { openDb, DATA_DIR, DB_PATH, SCHEMA } from './schema.js';
-import { upload, list, remove, weekFolder } from './storage.js';
+import { upload, list, remove, download, weekFolder } from './storage.js';
+import { LAPTOP_MARKER, selectPrunable } from './retention.js';
 
 const PART_BYTES = 45 * 1024 * 1024;
-const KEEP_WEEKS = Number(process.env.RECORDER_KEEP_WEEKS || 4);
+const KEEP_DAYS = Number(process.env.RECORDER_KEEP_DAYS || 3);
+const WARN_MIB = 800;   // free plan limit is 1 GB
 const STATE_PATH = path.join(DATA_DIR, 'backup-state.json');
 const WORK_DIR = path.join(DATA_DIR, 'backup-tmp');
 
@@ -58,14 +61,38 @@ async function gzipFile(src, dest) {
   await pipeline(fs.createReadStream(src), zlib.createGzip({ level: 9 }), fs.createWriteStream(dest));
 }
 
-// Delete week folders beyond the newest KEEP_WEEKS
+// When did the laptop last pull? (null if it never wrote the marker)
+async function laptopPulledThroughMs() {
+  try {
+    const m = JSON.parse((await download(LAPTOP_MARKER)).toString('utf8'));
+    return Number.isFinite(m?.pulledThroughMs) ? m.pulledThroughMs : null;
+  } catch {
+    return null;
+  }
+}
+
+// Delete chunks older than KEEP_DAYS that the laptop already has; report cloud usage
 async function prune() {
   const weeks = (await list('')).filter((e) => e.id === null && /^week-\d{4}-W\d{2}$/.test(e.name)).map((e) => e.name).sort();
-  const old = weeks.slice(0, Math.max(0, weeks.length - KEEP_WEEKS));
-  for (const week of old) {
-    const files = (await list(week)).filter((e) => e.id !== null).map((e) => `${week}/${e.name}`);
-    await remove(files);
-    log(`pruned ${week} (${files.length} files) from Supabase; your laptop copy keeps it`);
+  const files = [];
+  for (const week of weeks) {
+    for (const e of (await list(week)).filter((x) => x.id !== null)) {
+      files.push({ path: `${week}/${e.name}`, size: Number(e.metadata?.size) || 0 });
+    }
+  }
+  const mib = (b) => (b / 1048576).toFixed(0);
+  const total = files.reduce((s, f) => s + f.size, 0);
+  const pulled = await laptopPulledThroughMs();
+  const doomed = new Set(selectPrunable(files.map((f) => f.path), pulled, Date.now(), KEEP_DAYS));
+  if (doomed.size > 0) {
+    const list_ = [...doomed];
+    for (let i = 0; i < list_.length; i += 100) await remove(list_.slice(i, i + 100));
+  }
+  const kept = files.filter((f) => !doomed.has(f.path)).reduce((s, f) => s + f.size, 0);
+  const pulledText = pulled === null ? 'never (run recorder:pull on the laptop)' : new Date(pulled).toISOString();
+  log(`cloud: ${mib(total)} MiB before, ${doomed.size} old file(s) removed, ${mib(kept)} MiB now; laptop pulled through ${pulledText}`);
+  if (kept > WARN_MIB * 1048576) {
+    log(`WARNING: cloud backups use ${mib(kept)} MiB of the 1 GB free plan. Run "npm run recorder:pull" on the laptop so older chunks can be removed.`);
   }
 }
 
