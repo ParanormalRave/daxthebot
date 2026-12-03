@@ -401,8 +401,15 @@ bot.use((ctx, next) => {
     return ctx.reply(`Your Telegram ID: ${ctx.from?.id}`);
   }
 
-  const isScannerCommand = /^\/scanner(@\w+)?$/i.test(ctx.message?.text?.trim() ?? "");
-  if (!isOwner && isScannerCommand && ctx.chat?.type === "private" && ViewerIds.has(ctx.from?.id)) {
+  const isScannerCommand = /^\/scanner(@\w+)?$/i.test(
+    ctx.message?.text?.trim() ?? "",
+  );
+  if (
+    !isOwner &&
+    isScannerCommand &&
+    ctx.chat?.type === "private" &&
+    ViewerIds.has(ctx.from?.id)
+  ) {
     return next();
   }
 
@@ -454,7 +461,94 @@ bot.command("balance", async (ctx) => {
 });
 
 bot.command("positions", showPositions);
-bot.command("sell", showPositions);
+async function sendPaperSellMenu(ctx, positionId) {
+  const positions = await getPaperPositions(ctx.from.id);
+  const p = positions.find((x) => x.id === positionId);
+  if (!p)
+    return ctx.reply(
+      `No open paper position #${positionId}. Send /positions to see your IDs.`,
+    );
+
+  const amount = Number(p.amount_tokens);
+  const entry = Number(p.entry_price);
+  const [info, solUsd] = await Promise.all([
+    withTimeout(getPairInfo(p.pair_address), 6_000, "price").catch(() => null),
+    withTimeout(getSolPriceUsd(), 6_000, "sol price").catch(() => null),
+  ]);
+  const now = info ? Number(info.priceUsd) : null;
+  const hasPrice = Number.isFinite(now) && now > 0;
+  const valueUsd = hasPrice ? amount * now : null;
+  const pnl = hasPrice ? amount * (now - entry) : null;
+  const pct = hasPrice ? ((now - entry) / entry) * 100 : null;
+
+  const label = (share) =>
+    hasPrice && solUsd
+      ? `${share}% ≈ ${((valueUsd * share) / 100 / solUsd).toFixed(4)} SOL`
+      : `${share}%`;
+
+  const lines = [
+    `💰 <b>Sell ${esc(p.symbol)}</b> (#${p.id})`,
+    `Holding: ${amount.toFixed(2)}`,
+    `Entry: $${fmtPrice(entry)}`,
+    hasPrice ? `Now: $${fmtPrice(now)}` : "Now: unavailable",
+    hasPrice
+      ? `${pnl >= 0 ? "🟢" : "🔴"} PnL: ${fmtUsd(pnl)} (${pct.toFixed(2)}%)`
+      : "PnL: N/A",
+    "",
+    "How much do you want to sell?",
+  ];
+
+  return ctx.reply(lines.join("\n"), {
+    parse_mode: "HTML",
+    ...Markup.inlineKeyboard([
+      [25, 50].map((s) =>
+        Markup.button.callback(label(s), `sell_pct_${positionId}_${s}`),
+      ),
+      [75, 100].map((s) =>
+        Markup.button.callback(label(s), `sell_pct_${positionId}_${s}`),
+      ),
+      [
+        Markup.button.callback("🔄 Refresh", `sell_menu_${positionId}`),
+        Markup.button.callback("← Back", "show_positions"),
+      ],
+    ]),
+  });
+}
+
+async function sendRealSellMenu(ctx, positionId) {
+  const positions = await getRealPositions(ctx.from.id);
+  if (!positions.some((p) => p.id === positionId))
+    return ctx.reply(
+      `No open real position #${positionId}. Send /positions to see your IDs.`,
+    );
+  return ctx.reply(
+    "Sell how much? (real)",
+    Markup.inlineKeyboard([
+      [
+        Markup.button.callback("25%", `rsell_pct_${positionId}_25`),
+        Markup.button.callback("50%", `rsell_pct_${positionId}_50`),
+      ],
+      [
+        Markup.button.callback("75%", `rsell_pct_${positionId}_75`),
+        Markup.button.callback("100%", `rsell_pct_${positionId}_100`),
+      ],
+    ]),
+  );
+}
+
+bot.command("sell", async (ctx) => {
+  const arg = (ctx.message.text.split(/\s+/)[1] ?? "").replace(/^#/, "");
+  if (!arg) return showPositions(ctx);
+  const id = Number(arg);
+  if (!Number.isSafeInteger(id) || id <= 0)
+    return ctx.reply(
+      "Usage: /sell <id>, e.g. /sell 12. Send /positions to see your IDs.",
+    );
+  const acct = await accountSummary(ctx);
+  return acct.mode === "real"
+    ? sendRealSellMenu(ctx, id)
+    : sendPaperSellMenu(ctx, id);
+});
 
 bot.command("scanner", async (ctx) => {
   if (ctx.from?.id !== OwnerId && !ViewerIds.has(ctx.from?.id)) return;
@@ -628,21 +722,8 @@ async function showRealPositions(ctx, acct) {
 }
 
 bot.action(/^rsell_menu_(\d+)$/, async (ctx) => {
-  const id = ctx.match[1];
   await ctx.answerCbQuery();
-  return ctx.reply(
-    "Sell how much? (real)",
-    Markup.inlineKeyboard([
-      [
-        Markup.button.callback("25%", `rsell_pct_${id}_25`),
-        Markup.button.callback("50%", `rsell_pct_${id}_50`),
-      ],
-      [
-        Markup.button.callback("75%", `rsell_pct_${id}_75`),
-        Markup.button.callback("100%", `rsell_pct_${id}_100`),
-      ],
-    ]),
-  );
+  return sendRealSellMenu(ctx, Number(ctx.match[1]));
 });
 
 bot.action(/^rsell_pct_(\d+)_(\d+)$/, async (ctx) => {
@@ -807,23 +888,9 @@ bot.action(/^refresh_pos_(\d+)$/, async (ctx) => {
 
 bot.action(/^sell_menu_(\d+)$/, async (ctx) => {
   await ctx.answerCbQuery();
-  const positionId = Number(ctx.match[1]);
-  const positions = await getPaperPositions(ctx.from.id);
-  const p = positions.find((x) => x.id === positionId);
-  if (!p) return ctx.reply("Position not found");
-  return ctx.reply(
-    `💰 <b>Sell ${esc(p.symbol)}</b> (#${p.id})\nHolding: ${Number(p.amount_tokens).toFixed(2)}\nEntry: $${fmtPrice(p.entry_price)}\n\nHow much do you want to sell?`,
-    {
-      parse_mode: "HTML",
-      ...Markup.inlineKeyboard([
-        [25, 50, 75, 100].map((pct) =>
-          Markup.button.callback(`${pct}%`, `sell_pct_${positionId}_${pct}`),
-        ),
-        [Markup.button.callback("← Back", "show_positions")],
-      ]),
-    },
-  );
+  return sendPaperSellMenu(ctx, Number(ctx.match[1]));
 });
+
 bot.action(/^sell_pct_(\d+)_(\d+)$/, async (ctx) => {
   try {
     const positionId = Number(ctx.match[1]);
