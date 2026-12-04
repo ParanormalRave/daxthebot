@@ -8,11 +8,12 @@
 export const LAPTOP_MARKER = 'laptop-pulled.json';
 export const DAY_MS = 86_400_000;
 
-// Chunk files start with a UTC stamp: 20261202T0605Z_s1-540000.db.gz.part00
+// Chunk files start with a UTC stamp, with seconds as backup.js writes them
+// (20261203T000640Z_s1566839-2548145.db.gz.part00); a stamp without seconds is accepted too.
 export function chunkTimeMs(name) {
-  const m = String(name).match(/(?:^|\/)(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})Z_s\d+-\d+\.db\.gz\.part\d+$/);
+  const m = String(name).match(/(?:^|\/)(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})?Z_s\d+-\d+\.db\.gz\.part\d+$/);
   if (!m) return null;
-  return Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]);
+  return Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], m[6] ? +m[6] : 0);
 }
 
 // Newest chunk time among a list of file names (null when none are chunks)

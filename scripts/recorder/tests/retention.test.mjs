@@ -10,6 +10,11 @@ test('reads the UTC time from a chunk name', () => {
   assert.equal(chunkTimeMs('20261202T0605Z_s1-500.db.gz.part03'), Date.UTC(2026, 11, 2, 6, 5));
 });
 
+test('reads the real backup.js stamp, which has seconds', () => {
+  assert.equal(chunkTimeMs('week-2026-W49/20261203T000640Z_s1566839-2548145.db.gz.part00'), Date.UTC(2026, 11, 3, 0, 6, 40));
+  assert.equal(chunkTimeMs('20261203T220257Z_s4676990-5249559.db.gz.part01'), Date.UTC(2026, 11, 3, 22, 2, 57));
+});
+
 test('ignores files that are not chunks', () => {
   assert.equal(chunkTimeMs('laptop-pulled.json'), null);
   assert.equal(chunkTimeMs('week-2026-W49/notes.txt'), null);
