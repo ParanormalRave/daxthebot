@@ -20,7 +20,10 @@
     "recorder:pull": "node --disable-warning=ExperimentalWarning scripts/recorder/pull.js",
     "recorder:restore": "node --disable-warning=ExperimentalWarning scripts/recorder/restore.js",
     "recorder:test": "node --disable-warning=ExperimentalWarning --test scripts/recorder/tests/recorder.test.mjs scripts/recorder/tests/retention.test.mjs scripts/recorder/tests/labels.test.mjs",
-    "recorder:label": "node --disable-warning=ExperimentalWarning scripts/recorder/labeller.js"
+    "recorder:label": "node --disable-warning=ExperimentalWarning scripts/recorder/labeller.js",
+    "watcher": "node scripts/watcher/watcher.js",
+    "watcher:report": "node scripts/watcher/report.js",
+    "watcher:test": "node --test scripts/watcher/tests/core.test.mjs"
   },
   "keywords": [],
   "author": "",
