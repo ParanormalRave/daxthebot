@@ -22,6 +22,7 @@ const RPC = process.env.WALLETS_RPC_URL || `https://mainnet.helius-rpc.com/?api-
 const RPS = Number(process.env.WALLETS_RPS || 4);
 const FIRST_TXS = Number(process.env.WALLETS_FIRST_TXS || 30);   // earliest transactions read per coin
 const MAX_BUYERS = 20;
+const SIG_PAGES = Number(process.env.WALLETS_SIG_PAGES || 10);   // pages of 1000 signatures to walk back for the first trade
 
 const log = (...a) => console.log(dim(new Date().toISOString()), ...a);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -43,7 +44,7 @@ async function rpc(method, params) {
 }
 
 // Oldest signatures of an address (pages back up to `maxPages` x 1000). Returns oldest first.
-async function oldestSignatures(address, want, maxPages = 3) {
+async function oldestSignatures(address, want, maxPages = SIG_PAGES) {
   let before;
   let all = [];
   for (let p = 0; p < maxPages; p += 1) {
