@@ -23,7 +23,9 @@
     "recorder:label": "node --disable-warning=ExperimentalWarning scripts/recorder/labeller.js",
     "watcher": "node scripts/watcher/watcher.js",
     "watcher:report": "node scripts/watcher/report.js",
-    "watcher:test": "node --test scripts/watcher/tests/core.test.mjs"
+    "watcher:test": "node --test scripts/watcher/tests/core.test.mjs",
+    "wallets": "node --disable-warning=ExperimentalWarning scripts/wallets/wallets.js",
+    "wallets:test": "node --test scripts/wallets/tests/parse.test.mjs"
   },
   "keywords": [],
   "author": "",
