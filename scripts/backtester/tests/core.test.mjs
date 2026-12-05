@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { findEntryCandidates, simulatePosition, runPortfolio, computeMetrics, applyOverride, solAt } from '../core.js';
+import { findEntryCandidates, simulatePosition, runPortfolio, computeMetrics, applyOverride, solAt, lpFromReport, poolBucket } from '../core.js';
 
 const config = () => JSON.parse(fs.readFileSync('scripts/paper-scanner/config.v1.6.0.json', 'utf8'));
 const T0 = Date.parse('2026-12-03T12:00:00Z');
@@ -91,4 +91,37 @@ test('solAt picks the latest reading at or before the time', () => {
   assert.equal(solAt(s, 0), null);
   assert.equal(solAt(s, 4).price, 10);
   assert.equal(solAt(s, 5).price, 20);
+});
+
+test('rug speed: liquidity gone between two readings = instant, nothing savable', () => {
+  const snaps = [snap(0), snap(1, { price_usd: 1.1 }), snap(2, { price_usd: 1.1, liquidity_usd: 50 })];
+  const t = simulatePosition(token('A'), snaps, 0, sol, config());
+  assert.equal(t.rugSpeed, 'instant');
+  assert.equal(t.rugSavableUsd, 0);
+});
+
+test('rug speed: liquidity down 40% first, then gone = slow, part of the stake savable', () => {
+  const snaps = [snap(0), snap(1, { price_usd: 0.9, liquidity_usd: 18000 }), snap(3, { price_usd: 0.5, liquidity_usd: 50 })];
+  const t = simulatePosition(token('A'), snaps, 0, sol, config());
+  assert.equal(t.rugSpeed, 'slow');
+  assert.equal(t.rugWarnMinutesBefore, 2);
+  assert.ok(t.rugSavableUsd > 1, `savable ${t.rugSavableUsd}`);
+  const m = computeMetrics([t], config());
+  assert.equal(m.rugSpeed.slow.rugs, 1);
+});
+
+test('pool size buckets', () => {
+  assert.equal(poolBucket(15000), 'a) under $20k');
+  assert.equal(poolBucket(25000), 'b) $20-30k');
+  assert.equal(poolBucket(40000), 'c) $30-50k');
+  assert.equal(poolBucket(80000), 'd) $50k+');
+});
+
+test('LP lock read from a RugCheck report', () => {
+  const rep = (pct, risks = []) => ({ markets: [{ pubkey: 'PAIR', lp: { lpLockedPct: pct } }], risks });
+  assert.equal(lpFromReport(rep(100), 'PAIR').status, 'locked/burned 90%+');
+  assert.equal(lpFromReport(rep(0, [{ name: 'Large Amount of LP Unlocked' }]), 'PAIR').status, 'unlocked');
+  assert.equal(lpFromReport(rep(50), 'PAIR').status, 'partly locked');
+  assert.equal(lpFromReport({ markets: [{ pubkey: 'PAIR', lp: { lpLocked: 30, lpTotalSupply: 100 } }] }, 'PAIR').lpLockedPct, 30);
+  assert.equal(lpFromReport(null, 'PAIR').status, 'no report');
 });

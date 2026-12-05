@@ -75,6 +75,13 @@ export function simulatePosition(token, snaps, i, solSeries, config) {
     return r.isFullClose || reason === 'RUG';
   };
 
+  // Rug speed check: the first reading where liquidity is already down 30%+ from entry is a "warning".
+  // A rug with a warning before it drained slowly (an early exit could have saved part of the stake);
+  // a rug with no warning collapsed between two readings (nothing could have saved it).
+  const WARN_FRACTION = 0.7;
+  let warn = null;
+  let rugInfo = null;
+
   let lastTs = entry.ts_ms;
   for (let j = i + 1; j < snaps.length; j += 1) {
     const s = snaps[j];
@@ -83,10 +90,23 @@ export function simulatePosition(token, snaps, i, solSeries, config) {
     const { position: next, decision } = evaluateExits(pos, obs, s.ts_ms, config);
     pos = next;
     st.positions[token.mint] = pos;
+    const isRug = decision.type === 'EXIT' && decision.reason === 'RUG';
+    if (!isRug && warn === null && s.found === 1 && s.liquidity_usd > 0 && s.price_usd > 0
+      && s.liquidity_usd < WARN_FRACTION * entry.liquidity_usd) {
+      const f = computeSellFill(pos.qtyRemaining, [s.price_usd], s.liquidity_usd, 'STOP', config, solPriceAt(s.ts_ms));
+      warn = { ts: s.ts_ms, proceeds: f.proceeds };
+    }
     if (decision.type !== 'EXIT') continue;
     const sol = solPriceAt(s.ts_ms);
-    if (decision.reason === 'RUG') {
-      if (close(1, computeRugFill(pos.costBasisRemainingUsd, config, sol), 'RUG', s.ts_ms)) break;
+    if (isRug) {
+      const rugFill = computeRugFill(pos.costBasisRemainingUsd, config, sol);
+      rugInfo = {
+        speed: warn ? 'slow' : 'instant',
+        minutesAfterEntry: (s.ts_ms - entry.ts_ms) / 60_000,
+        warnMinutesBeforeRug: warn ? (s.ts_ms - warn.ts) / 60_000 : null,
+        savableUsd: warn ? Math.max(0, warn.proceeds - rugFill.proceeds) : 0,
+      };
+      if (close(1, rugFill, 'RUG', s.ts_ms)) break;
     } else {
       const qty = pos.qtyRemaining * decision.fraction;
       // Sell at the price that triggered the exit. (The live scanner uses the worse of the last two prices,
@@ -101,6 +121,7 @@ export function simulatePosition(token, snaps, i, solSeries, config) {
     const dead = ['low_liquidity', 'no_pair', 'price_collapse'].includes(token.status_reason);
     const sol = solPriceAt(lastTs);
     if (dead) {
+      rugInfo = { speed: 'data ended', minutesAfterEntry: (lastTs - entry.ts_ms) / 60_000, warnMinutesBeforeRug: null, savableUsd: 0 };
       close(1, computeRugFill(pos.costBasisRemainingUsd, config, sol), 'RUG', lastTs);
     } else {
       const last = snaps.filter((s) => s.found === 1 && s.price_usd > 0 && s.liquidity_usd > 0).at(-1);
@@ -123,8 +144,47 @@ export function simulatePosition(token, snaps, i, solSeries, config) {
     exitReason: finalReason,
     tp1Hit: exits.some((e) => e.reason === 'TAKE_PROFIT_1'),
     rug: exits.some((e) => e.reason === 'RUG'),
+    rugSpeed: rugInfo?.speed ?? null,
+    rugMinutesAfterEntry: rugInfo?.minutesAfterEntry ?? null,
+    rugWarnMinutesBefore: rugInfo?.warnMinutesBeforeRug ?? null,
+    rugSavableUsd: rugInfo?.savableUsd ?? 0,
     solChange24hAtEntry: solAt(solSeries, entry.ts_ms)?.chg24h ?? null,
   };
+}
+
+// Pool size at entry, in the buckets used for the pool-size test
+export function poolBucket(liquidityUsd) {
+  if (!(liquidityUsd > 0)) return 'unknown';
+  if (liquidityUsd < 20_000) return 'a) under $20k';
+  if (liquidityUsd < 30_000) return 'b) $20-30k';
+  if (liquidityUsd < 50_000) return 'c) $30-50k';
+  return 'd) $50k+';
+}
+
+// LP lock from a saved RugCheck report: the market whose pubkey is the traded pool, else the first market.
+// Returns { lpLockedPct, lpUnlockedRisk, status }.
+export function lpFromReport(report, pairAddress) {
+  if (!report || typeof report !== 'object') return { lpLockedPct: null, lpUnlockedRisk: null, status: 'no report' };
+  const markets = Array.isArray(report.markets) ? report.markets : [];
+  const market = markets.find((m) => m && m.pubkey === pairAddress) || markets[0] || null;
+  let pct = null;
+  if (market && market.lp && typeof market.lp === 'object') {
+    const direct = Number(market.lp.lpLockedPct);
+    if (Number.isFinite(direct)) pct = direct;
+    else {
+      const locked = Number(market.lp.lpLocked);
+      const total = Number(market.lp.lpTotalSupply);
+      if (Number.isFinite(locked) && Number.isFinite(total) && total > 0) pct = (locked / total) * 100;
+    }
+  }
+  const risks = Array.isArray(report.risks) ? report.risks.map((r) => String(r?.name || '')) : [];
+  const lpUnlockedRisk = risks.some((n) => /LP Unlocked/i.test(n));
+  let status;
+  if (pct === null) status = lpUnlockedRisk ? 'unlocked (flag only)' : 'unknown';
+  else if (pct >= 90) status = 'locked/burned 90%+';
+  else if (pct >= 10) status = 'partly locked';
+  else status = 'unlocked';
+  return { lpLockedPct: pct, lpUnlockedRisk, status };
 }
 
 // Walk all candidates in time order with one shared $50 account: max open positions, cash, one trade per coin.
@@ -213,7 +273,26 @@ export function computeMetrics(trades, config) {
     byDex: group((t) => t.dexId),
     byDay: group((t) => new Date(Math.floor(t.entryTs / DAY_MS) * DAY_MS).toISOString().slice(0, 10)),
     byRegime: group(regime),
+    byPoolSize: group((t) => poolBucket(t.entryLiquidityUsd)),
+    byLpLock: trades.some((t) => t.lpStatus) ? group((t) => t.lpStatus || 'no report') : null,
   };
+
+  const rugs = trades.filter((t) => t.rug);
+  const bySpeed = {};
+  for (const t of rugs) {
+    const k = t.rugSpeed || 'unknown';
+    bySpeed[k] ??= { rugs: 0, lossUsd: 0, savableUsd: 0, warnMinutes: [] };
+    bySpeed[k].rugs += 1;
+    bySpeed[k].lossUsd += t.pnlUsd;
+    bySpeed[k].savableUsd += t.rugSavableUsd || 0;
+    if (t.rugWarnMinutesBefore !== null && t.rugWarnMinutesBefore !== undefined) bySpeed[k].warnMinutes.push(t.rugWarnMinutesBefore);
+  }
+  for (const v of Object.values(bySpeed)) {
+    const w = v.warnMinutes.sort((a, b) => a - b);
+    v.medianWarnMinutes = w.length ? w[Math.floor(w.length / 2)] : null;
+    delete v.warnMinutes;
+  }
+  m.rugSpeed = bySpeed;
 
   const p = config.protocol;
   m.criteria = {
