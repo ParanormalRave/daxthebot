@@ -26,7 +26,9 @@
     "watcher:test": "node --test scripts/watcher/tests/core.test.mjs",
     "wallets": "node --disable-warning=ExperimentalWarning scripts/wallets/wallets.js",
     "wallets:table": "node --disable-warning=ExperimentalWarning scripts/wallets/table.js",
-    "wallets:test": "node --test scripts/wallets/tests/parse.test.mjs"
+    "wallets:test": "node --test scripts/wallets/tests/parse.test.mjs",
+    "backtest": "node --disable-warning=ExperimentalWarning scripts/backtester/backtest.js",
+    "backtest:test": "node --disable-warning=ExperimentalWarning --test scripts/backtester/tests/core.test.mjs"
   },
   "keywords": [],
   "author": "",
