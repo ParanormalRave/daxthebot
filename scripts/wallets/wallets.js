@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { buyersFromTx, funderFromTx, poolOwners } from './parse.js';
+import { green, red, yellow, dim } from '../lib/color.js';
 
 const REPORTS = process.env.WALLETS_REPORTS || 'data/paper-scanner/rugcheck_samples.jsonl';
 const DB = process.env.WALLETS_DB || 'data/recorder/wallets.db';
@@ -22,7 +23,7 @@ const RPS = Number(process.env.WALLETS_RPS || 4);
 const FIRST_TXS = Number(process.env.WALLETS_FIRST_TXS || 30);   // earliest transactions read per coin
 const MAX_BUYERS = 20;
 
-const log = (...a) => console.log(new Date().toISOString(), ...a);
+const log = (...a) => console.log(dim(new Date().toISOString()), ...a);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const stats = { calls: 0, coins: 0, errors: 0, startedAt: new Date().toISOString() };
 
@@ -54,7 +55,7 @@ async function oldestSignatures(address, want, maxPages = 3) {
   return { sigs: all.reverse().slice(0, want), complete: false };   // too busy: these are not the very first
 }
 
-const getTx = (sig) => rpc('getTransaction', [sig, { encoding: 'jsonParsed', maxSupportedTransactionVersion: 0, commitment: 'confirmed' }]);
+const getTx = (sig) => rpc('getTransaction', [sig, { encoding: 'jsonParsed', maxSupportedTransactionVersion: 1, commitment: 'confirmed' }]);
 
 function openDb() {
   fs.mkdirSync(path.dirname(DB), { recursive: true });
@@ -111,7 +112,7 @@ async function recordCoin(db, mint, pair, report) {
     VALUES (?,?,?,?,?,?,?,?,?,?,NULL)`).run(mint, pair, creator, funder, funderSol, note, firstTxMs, buyers.length, complete ? 1 : 0, Date.now());
   const ins = db.prepare('INSERT OR IGNORE INTO buyers (mint, wallet, rank, ts_ms, tokens, sol_spent, is_creator) VALUES (?,?,?,?,?,?,?)');
   buyers.forEach((b, i) => ins.run(mint, b.wallet, i + 1, b.ts, b.tokens, b.solSpent, b.wallet === creator ? 1 : 0));
-  log(`recorded ${mint.slice(0, 6)}… buyers ${buyers.length}${complete ? '' : ' (not from the very start)'} | creator ${creator ? creator.slice(0, 6) + '…' : '?'} funded by ${funder ? funder.slice(0, 6) + '…' : note || '?'}`);
+  log(`${green('recorded')} ${mint.slice(0, 6)}… buyers ${buyers.length}${complete ? '' : yellow(' (not from the very start)')} | creator ${creator ? creator.slice(0, 6) + '…' : yellow('unknown')} funded by ${funder ? funder.slice(0, 6) + '…' : yellow(note || 'unknown')}`);
 }
 
 let offset = 0;
@@ -142,7 +143,7 @@ async function main() {
   if (!KEY && !process.env.WALLETS_RPC_URL) throw new Error('HELIUS_API_KEY is missing from .env');
   const db = openDb();
   const done = new Set(db.prepare('SELECT mint FROM coins WHERE error IS NULL').all().map((r) => r.mint));
-  log(`wallet recorder started: ${done.size} coins already recorded, ${RPS} calls/s, first ${FIRST_TXS} transactions per coin`);
+  log(`${green('wallet recorder started')}: ${done.size} coins already recorded, ${RPS} calls/s, first ${FIRST_TXS} transactions per coin`);
   const queue = [];
   for (;;) {
     for (const e of newReports()) if (!done.has(e.mint) && !queue.some((q) => q.mint === e.mint)) queue.push(e);
@@ -155,7 +156,7 @@ async function main() {
       stats.coins += 1;
     } catch (err) {
       stats.errors += 1;
-      log(`failed ${next.mint.slice(0, 6)}…: ${err.message}`);
+      log(`${red('failed')} ${next.mint.slice(0, 6)}…: ${err.message}`);
       db.prepare('INSERT OR REPLACE INTO coins (mint, pair, checked_ms, error) VALUES (?,?,?,?)').run(next.mint, next.pairAddress ?? null, Date.now(), String(err.message).slice(0, 300));
       await sleep(5000);
     }

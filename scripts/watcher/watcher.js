@@ -9,6 +9,7 @@ import 'dotenv/config';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DEFAULTS, PositionWatch, accountsToWatch, openPositions, tokenAmount } from './core.js';
+import { green, red, yellow, cyan, dim } from '../lib/color.js';
 
 const DIR = process.env.WATCH_DIR || 'data/paper-scanner';
 const TRADES = path.join(DIR, 'paper_trades.jsonl');
@@ -20,7 +21,7 @@ const RPC = process.env.WATCH_RPC_URL || `https://mainnet.helius-rpc.com/?api-ke
 const WSS = process.env.WATCH_WSS_URL || `wss://mainnet.helius-rpc.com/?api-key=${KEY}`;
 const LOOP_MS = 5000;
 
-const log = (...a) => console.log(new Date().toISOString(), ...a);
+const log = (...a) => console.log(dim(new Date().toISOString()), ...a);
 const write = (row) => fs.appendFileSync(OUT, JSON.stringify({ ts: new Date().toISOString(), ...row }) + '\n');
 
 const reports = new Map();      // mint -> latest RugCheck report
@@ -68,11 +69,11 @@ const wanted = new Map();       // account -> Set(positionId)
 function connect() {
   if (ws) return;
   ws = new WebSocket(WSS);
-  ws.onopen = () => { log('websocket open'); for (const acc of wanted.keys()) sendSubscribe(acc); };
+  ws.onopen = () => { log(cyan('websocket open')); for (const acc of wanted.keys()) sendSubscribe(acc); };
   ws.onmessage = (ev) => onMessage(String(ev.data));
-  ws.onerror = (e) => log('websocket error', e?.message || e?.type || '');
+  ws.onerror = (e) => log(red('websocket error'), e?.message || e?.type || '');
   ws.onclose = () => {
-    log('websocket closed');
+    log(cyan('websocket closed'));
     ws = null; subOf.clear(); accountOfSub.clear(); pending.clear();
     if (wanted.size > 0) { stats.reconnects += 1; setTimeout(connect, 3000); }
   };
@@ -110,7 +111,7 @@ function onMessage(text) {
     const acc = pending.get(m.id);
     pending.delete(m.id);
     if (typeof m.result === 'number') { subOf.set(acc, m.result); accountOfSub.set(m.result, acc); }
-    else log('subscribe failed for', acc, JSON.stringify(m.error || m).slice(0, 200));
+    else log(red('subscribe failed for'), acc, JSON.stringify(m.error || m).slice(0, 200));
     return;
   }
   if (m.method !== 'accountNotification') return;
@@ -130,7 +131,7 @@ function feed(positionId, account, amount) {
   stats.signals += 1;
   const first = w.signals.length === 1;
   write({ event: 'signal', positionId, mint: w.p.mint, kind: s.kind, account, dropPct: s.dropPct, exitReturn: s.exitReturn, first });
-  log(`${first ? 'WOULD SELL' : 'signal'} ${s.kind} ${w.p.mint.slice(0, 6)}… drop ${s.dropPct}% exit ${s.exitReturn === null ? '?' : (100 * s.exitReturn).toFixed(0) + '%'}`);
+  log(`${first ? red('WOULD SELL') : yellow('signal')} ${s.kind} ${w.p.mint.slice(0, 6)}… drop ${s.dropPct}% exit ${s.exitReturn === null ? '?' : (100 * s.exitReturn).toFixed(0) + '%'}`);
 }
 
 // ---------- start / stop watching positions ----------
@@ -152,7 +153,7 @@ async function startWatch(pos) {
       const r = await rpc('getTokenAccountsByOwner', [acc[side].owner, { mint: acc[side].mint }, { encoding: 'jsonParsed' }]);
       const best = (r?.value || []).map((x) => ({ a: x.pubkey, n: tokenAmount(x.account) || 0 })).sort((x, y) => y.n - x.n)[0];
       acc[side] = best ? best.a : null;
-    } catch (e) { log('vault lookup failed', e.message); acc[side] = null; }
+    } catch (e) { log(red('vault lookup failed'), e.message); acc[side] = null; }
     if (!acc[side]) {
       skipped.add(pos.positionId);
       write({ event: 'skipped', positionId: pos.positionId, mint: pos.mint, reason: 'could not find the pool vault address' });
@@ -164,7 +165,7 @@ async function startWatch(pos) {
       const r = await rpc('getTokenAccountsByOwner', [acc.creator, { mint: pos.mint }, { encoding: 'jsonParsed' }]);
       const best = (r?.value || []).map((x) => ({ a: x.pubkey, n: tokenAmount(x.account) || 0 })).sort((x, y) => y.n - x.n)[0];
       if (best && best.n > 0) acc.creatorAccount = best.a;
-    } catch (e) { log('creator lookup failed', e.message); }
+    } catch (e) { log(yellow('creator lookup failed'), e.message); }
   }
   const w = new PositionWatch(pos, acc, DEFAULTS);
   watches.set(pos.positionId, w);
@@ -172,10 +173,10 @@ async function startWatch(pos) {
   try {
     const r = await rpc('getMultipleAccounts', [list, { encoding: 'jsonParsed', commitment: 'confirmed' }]);
     (r?.value || []).forEach((v, i) => { const n = tokenAmount(v); if (n !== null) w.update(list[i], n, Date.now()); });
-  } catch (e) { log('initial balances failed', e.message); }
+  } catch (e) { log(red('initial balances failed'), e.message); }
   for (const a of list) watchAccount(a, pos.positionId);
   write({ event: 'watching', positionId: pos.positionId, mint: pos.mint, accounts: list.length, creator: acc.creatorAccount ? 'yes' : 'no', holders: acc.holders.length });
-  log(`watching ${pos.mint.slice(0, 6)}… (${list.length} accounts)`);
+  log(`${green('watching')} ${pos.mint.slice(0, 6)}… (${list.length} accounts)`);
 }
 
 function stopWatch(positionId, closedInfo) {
@@ -208,12 +209,12 @@ function writeStatus() {
 
 async function main() {
   if (!KEY && !process.env.WATCH_RPC_URL) throw new Error('HELIUS_API_KEY is missing from .env');
-  log(`watcher started: liquidity drop ${DEFAULTS.liqDropPct}%, creator sell ${DEFAULTS.creatorSellPct}%, holder dump ${DEFAULTS.holderDumpPct}%`);
+  log(`${green('watcher started')}: liquidity drop ${DEFAULTS.liqDropPct}%, creator sell ${DEFAULTS.creatorSellPct}%, holder dump ${DEFAULTS.holderDumpPct}%`);
   let busy = false;
   setInterval(async () => {
     if (busy) return;
     busy = true;
-    try { await tick(); } catch (e) { log('tick failed', e.message); } finally { busy = false; }
+    try { await tick(); } catch (e) { log(red('tick failed'), e.message); } finally { busy = false; }
   }, LOOP_MS);
   setInterval(writeStatus, 30_000);
   await tick();
