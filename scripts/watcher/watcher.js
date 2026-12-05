@@ -135,6 +135,7 @@ function feed(positionId, account, amount) {
 
 // ---------- start / stop watching positions ----------
 async function startWatch(pos) {
+  if (skipped.has(pos.positionId)) return;
   const report = reports.get(pos.mint);
   const acc = accountsToWatch(report, pos, DEFAULTS);
   if (!acc) {
@@ -143,6 +144,20 @@ async function startWatch(pos) {
       write({ event: 'skipped', positionId: pos.positionId, mint: pos.mint, reason: report ? 'pool accounts not in report (not a SOL pair?)' : 'no RugCheck report yet' });
     }
     return;
+  }
+  // RugCheck sometimes gives a vault only as { owner, mint }: look its address up (1 call each)
+  for (const side of ['quoteVault', 'baseVault']) {
+    if (typeof acc[side] === 'string') continue;
+    try {
+      const r = await rpc('getTokenAccountsByOwner', [acc[side].owner, { mint: acc[side].mint }, { encoding: 'jsonParsed' }]);
+      const best = (r?.value || []).map((x) => ({ a: x.pubkey, n: tokenAmount(x.account) || 0 })).sort((x, y) => y.n - x.n)[0];
+      acc[side] = best ? best.a : null;
+    } catch (e) { log('vault lookup failed', e.message); acc[side] = null; }
+    if (!acc[side]) {
+      skipped.add(pos.positionId);
+      write({ event: 'skipped', positionId: pos.positionId, mint: pos.mint, reason: 'could not find the pool vault address' });
+      return;
+    }
   }
   if (acc.creator && !acc.creatorAccount) {
     try {

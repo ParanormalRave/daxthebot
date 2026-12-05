@@ -38,6 +38,27 @@ test('accounts come from the RugCheck report: vaults, creator, big holders (not 
   assert.deepEqual(a.holders, ['Whale1']);
 });
 
+test('real RugCheck shape: vault address in liquidityA/B, parsed account objects without an address', () => {
+  const real = {
+    creator: 'CreatorWallet',
+    markets: [{ pubkey: PAIR, mintA: MINT, mintB: WSOL, liquidityA: 'BaseVault', liquidityB: 'QuoteVault',
+      liquidityAAccount: { mint: MINT, owner: 'PoolAuth', amount: 5 }, liquidityBAccount: { mint: WSOL, owner: 'PoolAuth', amount: 7 } }],
+    topHolders: [{ address: 'Whale1', owner: 'W1', pct: 5 }, { address: 'PoolTA', owner: 'PoolAuth', pct: 40 }],
+  };
+  const a = accountsToWatch(real, pos);
+  assert.equal(a.quoteVault, 'QuoteVault');
+  assert.equal(a.baseVault, 'BaseVault');
+  assert.deepEqual(a.holders, ['Whale1']);   // the pool's own account is not a "holder"
+});
+
+test('only parsed account objects: returns { owner, mint } so the watcher can look the address up', () => {
+  const r = { markets: [{ pubkey: PAIR, mintA: MINT, mintB: WSOL,
+    liquidityAAccount: { mint: MINT, owner: 'PoolAuth' }, liquidityBAccount: { mint: WSOL, owner: 'PoolAuth' } }] };
+  const a = accountsToWatch(r, pos);
+  assert.deepEqual(a.quoteVault, { owner: 'PoolAuth', mint: WSOL });
+  assert.deepEqual(a.baseVault, { owner: 'PoolAuth', mint: MINT });
+});
+
 test('no matching SOL market -> not watchable', () => {
   assert.equal(accountsToWatch(report, { mint: MINT, pairAddress: 'Other' }), null);
   assert.equal(accountsToWatch(null, pos), null);

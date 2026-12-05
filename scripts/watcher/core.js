@@ -40,6 +40,25 @@ export function openPositions(lines) {
   return { open, closed };
 }
 
+const str = (x) => (typeof x === 'string' && x.length > 0 ? x : null);
+const mintOf = (x) => str(x) ?? str(x?.mint) ?? str(x?.address) ?? str(x?.pubkey);
+
+// A pool vault from a RugCheck market. RugCheck gives the vault address as liquidityA/liquidityB, and
+// liquidityAAccount/liquidityBAccount as the parsed account ({ mint, owner, amount }) WITHOUT its address.
+// Returns the address, or { owner, mint } when only the parsed account is there (the watcher then looks
+// the address up with getTokenAccountsByOwner).
+export function vaultOf(market, side, mint) {
+  const direct = str(market[`liquidity${side}`]) ?? str(market[`liquidity${side}Account`]);
+  if (direct) return direct;
+  const acc = market[`liquidity${side}Account`];
+  if (acc && typeof acc === 'object') {
+    const a = str(acc.pubkey) ?? str(acc.address);
+    if (a) return a;
+    if (str(acc.owner)) return { owner: acc.owner, mint: str(acc.mint) ?? mint };
+  }
+  return null;
+}
+
 // Which token accounts to follow, from the RugCheck report the scanner saved for this coin
 export function accountsToWatch(report, { mint, pairAddress }, opts = DEFAULTS) {
   if (!report || typeof report !== 'object') return null;
@@ -48,18 +67,20 @@ export function accountsToWatch(report, { mint, pairAddress }, opts = DEFAULTS) 
   if (!market) return null;
   let quoteVault = null;
   let baseVault = null;
-  if (market.mintA === WSOL && market.mintB === mint) { quoteVault = market.liquidityAAccount; baseVault = market.liquidityBAccount; }
-  else if (market.mintB === WSOL && market.mintA === mint) { quoteVault = market.liquidityBAccount; baseVault = market.liquidityAAccount; }
+  if (mintOf(market.mintA) === WSOL && mintOf(market.mintB) === mint) { quoteVault = vaultOf(market, 'A', WSOL); baseVault = vaultOf(market, 'B', mint); }
+  else if (mintOf(market.mintB) === WSOL && mintOf(market.mintA) === mint) { quoteVault = vaultOf(market, 'B', WSOL); baseVault = vaultOf(market, 'A', mint); }
   if (!quoteVault || !baseVault) return null;
 
-  const skip = new Set([quoteVault, baseVault, pairAddress, market.pubkey, market.mintLPAccount].filter(Boolean));
+  const skip = new Set([quoteVault, baseVault, pairAddress, market.pubkey].filter((x) => typeof x === 'string'));
+  // The pool's own accounts are not "holders": skip the vault owner (pool authority) too
+  for (const v of [quoteVault, baseVault, market.liquidityAAccount, market.liquidityBAccount]) if (v && typeof v === 'object' && str(v.owner)) skip.add(v.owner);
   for (const k of report.knownAccounts && typeof report.knownAccounts === 'object' ? Object.keys(report.knownAccounts) : []) skip.add(k);
   const creator = typeof report.creator === 'string' ? report.creator : null;
   const holders = Array.isArray(report.topHolders) ? report.topHolders : [];
   let creatorAccount = null;
   const big = [];
   for (const h of holders) {
-    if (!h || typeof h.address !== 'string') continue;
+    if (!h || typeof h.address !== 'string' || h.address.length === 0) continue;
     if (skip.has(h.address) || (h.owner && skip.has(h.owner))) continue;
     if (creator && h.owner === creator) { creatorAccount = h.address; continue; }
     if (Number(h.pct) >= opts.minHolderPct && big.length < opts.maxHolders) big.push(h.address);
