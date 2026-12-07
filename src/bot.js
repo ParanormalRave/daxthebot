@@ -62,6 +62,7 @@ import {
 } from "./lib/realTrading.js";
 import { getScannerStatusText } from "./lib/scannerStatus.js";
 import { startScannerWatch } from "./lib/scannerWatch.js";
+import { helpText, BOT_COMMANDS } from "./lib/help.js";
 
 export const bot = new Telegraf(process.env.BOT_TOKEN, {
   handlerTimeout: 60_000,
@@ -583,6 +584,16 @@ bot.command("chat", async (ctx) => {
   await setMode(ctx.chat.id, "chat");
   await ctx.reply(`💬 chat mode is on`);
 });
+
+bot.command("help", (ctx) => {
+  const topic = ctx.message.text.split(/\s+/)[1];
+  return ctx.reply(helpText(topic));
+});
+
+bot.telegram
+  .setMyCommands(BOT_COMMANDS)
+  .catch((err) => console.error("setMyCommands failed:", err.message));
+
 
 bot.command("menu", (ctx) => {
   ctx.reply(
