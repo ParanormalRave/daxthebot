@@ -58,6 +58,7 @@ export const HELP = {
     "🛰 /scanner: paper scanner status",
     "Send /scanner to see the scanner's version, trades, win rate, profit, profit factor, rugs and the latest labeller summary.",
     "Scanner alerts arrive on their own when a run starts, ends or something needs attention.",
+    "/digest shows a numbers-only summary: scanner, recorder, wallet recorder, watcher and the box. It also arrives on its own at 08:00, 14:00 and 20:00 Lagos.",
   ],
   chat: [
     "💬 /chat and /menu: modes",
@@ -69,10 +70,19 @@ export const HELP = {
 };
 
 // Other names people may type: /help stopreal shows the same page as /help enablereal
-const ALIASES = { stopreal: "enablereal", balance: "account", menu: "chat", reset: "chat", myid: "chat" };
+const ALIASES = {
+  digest: "scanner",
+  stopreal: "enablereal",
+  balance: "account",
+  menu: "chat",
+  reset: "chat",
+  myid: "chat",
+};
 
 export function helpText(topic) {
-  const key = String(topic ?? "").toLowerCase().replace(/^\//, "");
+  const key = String(topic ?? "")
+    .toLowerCase()
+    .replace(/^\//, "");
   const page = HELP[ALIASES[key] ?? key];
   if (page) return page.join("\n");
   return [
@@ -85,7 +95,7 @@ export function helpText(topic) {
     "/account: Paper or Real · /balance",
     "/wallet: your Solana wallet",
     "/enablereal · /stopreal: real-money switch",
-    "/scanner: paper scanner status",
+    "/scanner: paper scanner status · /digest: numbers summary",
     "/chat · /menu · /reset · /myid",
     "",
     "For step-by-step help on one command, send /help and its name, e.g. /help sell",
@@ -104,4 +114,8 @@ export const BOT_COMMANDS = [
   { command: "scanner", description: "Paper scanner status" },
   { command: "chat", description: "Chat mode" },
   { command: "menu", description: "Mode buttons" },
+  {
+    command: "digest",
+    description: "Numbers summary (also 08:00, 14:00, 20:00)",
+  },
 ];

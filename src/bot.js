@@ -63,6 +63,7 @@ import {
 import { getScannerStatusText } from "./lib/scannerStatus.js";
 import { startScannerWatch } from "./lib/scannerWatch.js";
 import { helpText, BOT_COMMANDS } from "./lib/help.js";
+import { buildDigest, startDigest } from "./lib/digest.js";
 
 export const bot = new Telegraf(process.env.BOT_TOKEN, {
   handlerTimeout: 60_000,
@@ -588,6 +589,12 @@ bot.command("chat", async (ctx) => {
 bot.command("help", (ctx) => {
   const topic = ctx.message.text.split(/\s+/)[1];
   return ctx.reply(helpText(topic));
+});
+
+bot.command("digest", (ctx) => ctx.reply(buildDigest()));
+
+startDigest((text) => bot.telegram.sendMessage(OwnerId, text), {
+  enabled: process.env.DIGEST !== "off",
 });
 
 bot.telegram
