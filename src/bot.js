@@ -1161,9 +1161,6 @@ async function handleTradingInput(ctx) {
         ),
       ]);
 
-      // const walletRecord = await getWallet(ctx.from.id)
-      // const secretKeyBytes = decryptSecretKey(walletRecord.encrypted_secret, walletRecord.iv, process.env.ENCRYPTION_KEY)
-      // const userKeypair = Keypair.fromSecretKey(secretKeyBytes)
       const mintStatus =
         authority === null
           ? "Unknown"
