@@ -63,6 +63,13 @@ import {
 import { getScannerStatusText } from "./lib/scannerStatus.js";
 import { startScannerWatch } from "./lib/scannerWatch.js";
 import { helpText, BOT_COMMANDS } from "./lib/help.js";
+import {
+  prepareWithdraw,
+  executeWithdraw,
+  setPendingWithdraw,
+  takePendingWithdraw,
+  clearPendingWithdraw,
+} from "./lib/withdraw.js";
 import { buildDigest, startDigest } from "./lib/digest.js";
 
 export const bot = new Telegraf(process.env.BOT_TOKEN, {
@@ -793,6 +800,48 @@ bot.command("stopreal", async (ctx) => {
   return ctx.reply(
     "🛑 Real buying is OFF and you're back on Paper. Sells of existing real positions still work from /positions on the Real account.",
   );
+});
+
+// /withdraw <address> <amount|all>: move SOL out of Dax's wallet.
+// Works even while real trading is off: getting money out must always be possible.
+bot.command("withdraw", async (ctx) => {
+  const [toStr, amountArg] = ctx.message.text.trim().split(/\s+/).slice(1);
+  if (!toStr || !amountArg)
+    return ctx.reply(helpText("withdraw"));
+  try {
+    const p = await prepareWithdraw(ctx.from.id, toStr, amountArg);
+    if (!p.ok) return ctx.reply(`❌ ${p.error}`);
+    await setPendingWithdraw(ctx.from.id, { to: p.to, lamports: p.lamports });
+    return ctx.reply(
+      `⚠️ WITHDRAW\nSend ${(p.lamports / 1e9).toFixed(6)} SOL\nTo: ${p.to}\n\nCheck the address character by character. Solana transfers can't be undone. Confirm within 2 minutes.`,
+      Markup.inlineKeyboard([
+        [
+          Markup.button.callback("✅ Confirm withdraw", "withdraw_confirm"),
+          Markup.button.callback("❌ Cancel", "withdraw_cancel"),
+        ],
+      ]),
+    );
+  } catch (err) {
+    console.error("withdraw prepare failed:", err.message);
+    return ctx.reply("⚠️ Couldn't check the withdrawal. Nothing was sent.");
+  }
+});
+
+bot.action("withdraw_cancel", async (ctx) => {
+  await ctx.answerCbQuery("Cancelled");
+  await clearPendingWithdraw(ctx.from.id);
+  return ctx.reply("Cancelled. Nothing was sent.");
+});
+
+bot.action("withdraw_confirm", async (ctx) => {
+  await ctx.answerCbQuery("Sending…");
+  const w = await takePendingWithdraw(ctx.from.id); // single use: a second tap finds nothing
+  if (!w) return ctx.reply("That withdrawal expired or was already sent. Start again with /withdraw.");
+  await ctx.reply("⏳ Sending…");
+  const r = await executeWithdraw(ctx.from.id, w);
+  const link = r.signature ? `\nhttps://solscan.io/tx/${r.signature}` : "";
+  if (!r.ok) return ctx.reply(`❌ ${r.error}${link}`);
+  return ctx.reply(`✅ Sent ${r.sol.toFixed(6)} SOL to ${w.to}${link}`);
 });
 
 async function executeBuy(ctx, solAmount) {

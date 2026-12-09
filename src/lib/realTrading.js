@@ -52,7 +52,7 @@ export async function previewBuy(tokenAddress, solAmount) {
 }
 
 // the secret key exists in memory only inside the trade, and is never logged or stored
-async function loadKeypair(userId) {
+export async function loadKeypair(userId) {
   const row = await getWallet(userId);
   if (!row) throw new Error("No wallet for this user");
   const kp = Keypair.fromSecretKey(
@@ -77,10 +77,10 @@ async function getTokenBalanceRaw(owner, mint) {
   return { raw, decimals };
 }
 
-async function waitForSignature(signature, timeoutMs = 45_000) {
+export async function waitForSignature(signature, timeoutMs = 45_000, conn = connection) {
   const end = Date.now() + timeoutMs;
   while (Date.now() < end) {
-    const { value } = await connection.getSignatureStatuses([signature], {
+    const { value } = await conn.getSignatureStatuses([signature], {
       searchTransactionHistory: true,
     });
     const st = value[0];
@@ -164,7 +164,7 @@ async function signAndExecute(order, keypair) {
   }
 }
 
-async function logTrade(t) {
+export async function logTrade(t) {
   await db
     .query(
       `INSERT INTO real_trades

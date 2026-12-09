@@ -7,7 +7,7 @@
     "start": "node index.js",
     "check": "node check-syntax.js",
     "predeploy": "node check-syntax.js",
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node --disable-warning=ExperimentalWarning --test \"tests/**/*.test.mjs\" \"scripts/**/tests/*.test.mjs\"",
     "paper": "node scripts/paper-scanner/main.js",
     "paper:selftest": "node scripts/paper-scanner/main.js --selftest",
     "paper:dry-config": "node scripts/paper-scanner/main.js --dry-config",
@@ -28,7 +28,8 @@
     "wallets:table": "node --disable-warning=ExperimentalWarning scripts/wallets/table.js",
     "wallets:test": "node --test scripts/wallets/tests/parse.test.mjs",
     "backtest": "node --disable-warning=ExperimentalWarning scripts/backtester/backtest.js",
-    "backtest:test": "node --disable-warning=ExperimentalWarning --test scripts/backtester/tests/core.test.mjs"
+    "backtest:test": "node --disable-warning=ExperimentalWarning --test scripts/backtester/tests/core.test.mjs",
+    "withdraw:devnet": "node --env-file=.env scripts/devnet-test.js"
   },
   "keywords": [],
   "author": "",
