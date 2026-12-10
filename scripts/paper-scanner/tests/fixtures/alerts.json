@@ -1,0 +1,10 @@
+{
+  "api_failure_rate": { "windowMinutes": 15, "maxFailurePercent": 20, "minRequests": 20 },
+  "append_failures": { "alertOnAnyNew": true },
+  "feed_stalled": { "maxMinutesWithoutNewTokens": 30 },
+  "missing_data_rate": { "minEvaluations": 200, "maxPercent": 50 },
+  "unknown_dex_id": { "alertOnAnyNew": true },
+  "sol_move": { "oneHourPercent": 8, "oneDayPercent": 15 },
+  "repeatSuppressionMinutes": 60,
+  "outboxWindowMinutes": 35
+}

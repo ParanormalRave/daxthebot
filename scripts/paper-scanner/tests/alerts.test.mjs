@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 process.chdir(fileURLToPath(new URL('../../../', import.meta.url)));
 const root = process.cwd() + '/scripts/paper-scanner/';
 const { createAlertMemory, validateThresholds, evaluateAlerts, renderOutbox } = await import(root + 'alerts.js');
-const th = JSON.parse(fs.readFileSync('data/paper-scanner/alerts.json', 'utf8'));
+const th = JSON.parse(fs.readFileSync(new URL('./fixtures/alerts.json', import.meta.url), 'utf8'));
 let failures = 0;
 const check = (name, ok) => { if (!ok) failures++; console.log(ok ? 'OK  ' : 'FAIL', name); };
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
