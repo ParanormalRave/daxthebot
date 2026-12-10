@@ -86,6 +86,7 @@ const FIXTURE_CONFIG = Object.freeze({
     fdvUsd: Object.freeze({ min: 25000, max: 180000 }),
     maxFdvToLiquidityRatio: 4.5,
     minVolume1hToLiquidityRatio: 1.2,
+    minSolChange1hPct: -100,
     volumeUsd: Object.freeze({ min5m: 4000, min1h: 15000 }),
     minBuys5m: 35,
     minBuyToSellRatio5m: 1.4,

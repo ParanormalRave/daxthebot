@@ -7,6 +7,7 @@
 //   node scripts/recorder/recorder.js            run forever
 //   node scripts/recorder/recorder.js --once     one discovery + one round of checks, then exit
 //   node scripts/recorder/recorder.js --status   print counts and the last write time, then exit
+import { socialsFromPair } from './socials.js';
 import { createHttp } from "../paper-scanner/http.js";
 import { runDiscovery } from "../paper-scanner/discovery.js";
 import { openDb, inTransaction, setMeta, getMeta, DB_PATH } from "./schema.js";
@@ -129,6 +130,10 @@ export function createRecorder({ db, http, nowFn = Date.now } = {}) {
   );
   const setStatus = db.prepare(
     "UPDATE tokens SET status = ?, status_reason = ?, updated_ms = ? WHERE mint = ?",
+  );
+  // Socials from DexScreener's pair info: only fills tokens whose socials are still unknown
+  const setSocials = db.prepare(
+    "UPDATE tokens SET has_website = ?, has_twitter = ?, has_social = ?, updated_ms = ? WHERE mint = ? AND has_social IS NULL",
   );
 
   // Resume after a restart: followed tokens and the 48 h dedupe window come back from SQLite
@@ -306,6 +311,13 @@ export function createRecorder({ db, http, nowFn = Date.now } = {}) {
         num(pair.txns?.h1?.sells),
       ]);
       w.misses = 0;
+      if (!w.socialsDone) {
+        const soc = socialsFromPair(pair);
+        if (soc) {
+          tokenStatusBuffer.push(["__socials__", soc, now, mint]);
+          w.socialsDone = true;
+        }
+      }
       if (price !== null && price > 0 && w.entryPrice === null) {
         w.entryPrice = price;
         tokenStatusBuffer.push(["__entry__", price, now, mint]);
@@ -387,6 +399,7 @@ export function createRecorder({ db, http, nowFn = Date.now } = {}) {
       for (const r of rows) insertSnap.run(...r);
       for (const [status, reason, at, mint] of changes) {
         if (status === "__entry__") setEntry.run(reason, at, at, mint);
+        else if (status === "__socials__") setSocials.run(reason.hasWebsite, reason.hasTwitter, reason.hasSocial, at, mint);
         else setStatus.run(status, reason, at, mint);
       }
       setMeta(db, "heartbeatMs", now);
