@@ -70,6 +70,7 @@ import {
   takePendingWithdraw,
   clearPendingWithdraw,
 } from "./lib/withdraw.js";
+import { parseAllowlist } from "./lib/withdrawPlan.js";
 import { buildDigest, startDigest } from "./lib/digest.js";
 
 export const bot = new Telegraf(process.env.BOT_TOKEN, {
@@ -806,8 +807,14 @@ bot.command("stopreal", async (ctx) => {
 // Works even while real trading is off: getting money out must always be possible.
 bot.command("withdraw", async (ctx) => {
   const [toStr, amountArg] = ctx.message.text.trim().split(/\s+/).slice(1);
-  if (!toStr || !amountArg)
-    return ctx.reply(helpText("withdraw"));
+  if (!toStr || !amountArg) {
+    const { good, bad } = parseAllowlist(process.env.WITHDRAW_ALLOWLIST);
+    const list = good.size
+      ? [...good].map((a) => `• ${a}`).join("\n")
+      : "none yet: add WITHDRAW_ALLOWLIST to .env on the server";
+    const warn = bad.length ? `\n⚠️ Ignored, not valid addresses: ${bad.join(", ")}` : "";
+    return ctx.reply(`${helpText("withdraw")}\n\nAllowed addresses:\n${list}${warn}`);
+  }
   try {
     const p = await prepareWithdraw(ctx.from.id, toStr, amountArg);
     if (!p.ok) return ctx.reply(`❌ ${p.error}`);

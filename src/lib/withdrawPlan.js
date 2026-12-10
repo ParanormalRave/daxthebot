@@ -28,17 +28,40 @@ export function planWithdraw({ balance, amountArg, openPositions, buffer = BUFFE
   return { ok: true, lamports };
 }
 
+// Pure: read WITHDRAW_ALLOWLIST ("addr1,addr2"). Spaces and empty entries are ignored;
+// entries that are not valid addresses are returned in "bad" so they can be reported.
+export function parseAllowlist(value) {
+  const good = new Set();
+  const bad = [];
+  for (const raw of String(value ?? "").split(",")) {
+    const a = raw.trim();
+    if (!a) continue;
+    try {
+      good.add(new PublicKey(a).toString());
+    } catch {
+      bad.push(a);
+    }
+  }
+  return { good, bad };
+}
+
 // Pure: is this a normal wallet address we may send to?
-export function checkDestination(toStr, ownAddress) {
+// The allowlist is required: with no allowlist, nothing can be withdrawn (fail closed),
+// so someone who takes over the Telegram account can only send money to the owner's own addresses.
+export function checkDestination(toStr, ownAddress, allowlist) {
   let to;
   try {
     to = new PublicKey(String(toStr ?? "").trim());
   } catch {
     return { ok: false, error: "That is not a valid Solana address." };
   }
-  if (!PublicKey.isOnCurve(to.toBytes()))
-    return { ok: false, error: "That address belongs to a program, not a wallet. Send to a normal wallet address." };
   if (to.toString() === ownAddress)
     return { ok: false, error: "That is Dax's own wallet." };
+  if (!PublicKey.isOnCurve(to.toBytes()))
+    return { ok: false, error: "That address belongs to a program, not a wallet. Send to a normal wallet address." };
+  if (!allowlist || allowlist.size === 0)
+    return { ok: false, error: "No withdrawal addresses are set. Add WITHDRAW_ALLOWLIST to .env on the server first." };
+  if (!allowlist.has(to.toString()))
+    return { ok: false, error: "That address is not on the withdrawal allowlist. Only addresses in WITHDRAW_ALLOWLIST on the server can receive SOL." };
   return { ok: true, to: to.toString() };
 }

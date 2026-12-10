@@ -5,7 +5,12 @@ import { redis } from "./redis.js";
 import { getWallet } from "./walletDb.js";
 import { loadKeypair, logTrade, waitForSignature } from "./realTrading.js";
 import { acquireTradeLock, releaseTradeLock } from "./realLimits.js";
-import { LAMPORTS, FEE_LAMPORTS, planWithdraw, checkDestination } from "./withdrawPlan.js";
+import { LAMPORTS, FEE_LAMPORTS, planWithdraw, checkDestination, parseAllowlist } from "./withdrawPlan.js";
+
+// Read on every call, so a change to .env takes effect after a restart and never needs code
+export function getAllowlist() {
+  return parseAllowlist(process.env.WITHDRAW_ALLOWLIST).good;
+}
 
 const SOL_MINT = "So11111111111111111111111111111111111111112";
 
@@ -13,7 +18,7 @@ const SOL_MINT = "So11111111111111111111111111111111111111112";
 export async function prepareWithdraw(userId, toStr, amountArg, conn = connection) {
   const row = await getWallet(userId);
   if (!row) return { ok: false, error: "You have no wallet yet. Send /wallet first." };
-  const dest = checkDestination(toStr, row.public_key);
+  const dest = checkDestination(toStr, row.public_key, getAllowlist());
   if (!dest.ok) return dest;
   const balance = await conn.getBalance(new PublicKey(row.public_key));
   const { rows } = await db.query(
@@ -46,6 +51,9 @@ export async function executeWithdraw(userId, { to, lamports }, { conn = connect
   let signature;
   try {
     const keypair = await loadKeypair(userId);
+    // checked again at send time: the pending withdrawal sat in Redis for up to 2 minutes
+    const dest = checkDestination(to, keypair.publicKey.toString(), getAllowlist());
+    if (!dest.ok) return { ok: false, error: `${dest.error} Nothing was sent.` };
     const balance = await conn.getBalance(keypair.publicKey);
     if (lamports + FEE_LAMPORTS > balance)
       return { ok: false, error: "The balance changed and no longer covers this withdrawal. Nothing was sent." };

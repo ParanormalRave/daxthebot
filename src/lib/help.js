@@ -59,6 +59,7 @@ export const HELP = {
     "1. Send /withdraw <address> <amount>, e.g. /withdraw 7xKX…9fQ 0.05",
     "2. Or /withdraw <address> all to empty the wallet (only when no real position is open).",
     "3. Dax shows the amount and the full address. Check it, then tap Confirm within 2 minutes.",
+    "Only addresses on the server's allowlist (WITHDRAW_ALLOWLIST) can receive SOL, so a stolen Telegram account can only send money back to you.",
     "An amount must leave a little SOL for fees. Works even while real trading is off. Solana transfers can't be undone.",
   ],
   scanner: [
