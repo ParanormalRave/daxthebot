@@ -5,14 +5,14 @@
 //   npm run backtest -- ... --rugcheck ~/dax-backups/rugcheck_samples.jsonl    (adds results by LP lock)
 //   npm run backtest -- ... --rugcheck FILE --rugcheck-only --min-lp-locked 90 (LP lock filter test)
 //
-// Dec 7-8 are the held-out days for the walk-forward test. The backtester refuses them unless you pass
+// Dec 8-9 are the held-out days (Dec 7 skipped: recorder gap) for the walk-forward test. The backtester refuses them unless you pass
 // --holdout, so they cannot be looked at by accident before Phase 3.
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { findEntryCandidates, runPortfolio, computeMetrics, applyOverride, lpFromReport, poolBucket } from './core.js';
 
-const HOLDOUT_DAYS = (process.env.BACKTEST_HOLDOUT_DAYS || '2026-12-07,2026-12-08').split(',').map((d) => d.trim());
+const HOLDOUT_DAYS = (process.env.BACKTEST_HOLDOUT_DAYS || '2026-12-08,2026-12-09').split(',').map((d) => d.trim());
 const DAY_MS = 86_400_000;
 
 function parseArgs(argv) {

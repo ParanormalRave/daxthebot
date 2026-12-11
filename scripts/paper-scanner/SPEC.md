@@ -294,3 +294,9 @@ DECISIONS 2026-11-05 (after rehearsal-2 and pilot-3; later lines override earlie
 - R2 MISSING-DATA CRITERION IS INFORMATIONAL: it is still computed and printed but can no longer cause FAIL. Reason: counted per token, 157 of 200 (rehearsal-2) and 175 of 230 (pilot-3) candidate tokens had a missing-data row, and 72 to 77 percent ended on one, mostly missing:priceChangeM5. It measures inactive pairs, not data quality.
 - R3 EXPLORATORY ANALYSIS (explore.mjs on rehearsal-2 and pilot-3) only generates hypotheses. No strategy number may change because of it. A new rule is written down as strategy v2 and tested forward on data not used to find it.
 - R4 RECORDER: a separate service (own folder data/recorder, own rate limiter, no changes to the frozen scanner) that records every new token, follows the ones with real liquidity for up to 48 hours, and stores features known at entry plus outcomes with timestamps (minutes to +50, +100 and +200 percent, to -28 and -50 percent, peak multiple and when, and a dead flag). A numbers-only digest goes to Telegram three times a day through Dax. Analysis uses a held-out split of days.
+
+## Phase 3 data split (decided Dec 11, 2026)
+- Tune on Dec 2-6, 2026 (UTC days). Baseline to beat: rugs2 (PF 0.65, -$0.178 per trade).
+- Held out: Dec 8-9, 2026 (UTC). Judged once, with --holdout, after v2 is frozen.
+- Dec 7 is not used: the recorder was down from about 06:06 to 23:22 UTC.
+- Most of Dec 8 is in the laptop recorder database; merge it into a copy before the held-out run.
