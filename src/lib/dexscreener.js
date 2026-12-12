@@ -67,9 +67,13 @@ export async function getTokenInfoWithFallback(address) {
 }
 
 export async function getPriceHistory(poolAddress, timeframe = 'hour', aggregate = 1, limit = 300) {
-  const res = await fetch(
-    `https://api.geckoterminal.com/api/v2/networks/solana/pools/${poolAddress}/ohlcv/${timeframe}?aggregate=${aggregate}&limit=${limit}`,
-  )
+  const url = `https://api.geckoterminal.com/api/v2/networks/solana/pools/${poolAddress}/ohlcv/${timeframe}?aggregate=${aggregate}&limit=${limit}`
+  let res = await fetch(url)
+  if (res.status === 429) {
+    await new Promise((r) => setTimeout(r, 2000))
+    res = await fetch(url)
+  }
+  if (!res.ok) throw new Error(`Chart data busy (GeckoTerminal ${res.status}), try again in a few seconds`)
   const data = await res.json()
   const candles = (await data.data?.attributes?.ohlcv_list) ?? []
 
