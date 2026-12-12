@@ -599,6 +599,24 @@ bot.command("help", (ctx) => {
   return ctx.reply(helpText(topic));
 });
 
+bot.command("ping", async (ctx) => {
+  if (ctx.from?.id !== OwnerId) {
+    return ctx.reply("🏓 Pong");
+  }
+  const start = Date.now();
+  const sent = await ctx.reply("🏓 Pong");
+  const ms = Date.now() - start;
+  const up = Math.floor(process.uptime());
+  const h = Math.floor(up / 3600);
+  const m = Math.floor((up % 3600) / 60);
+  await ctx.telegram.editMessageText(
+    ctx.chat.id,
+    sent.message_id,
+    undefined,
+    `🏓 Pong\nTelegram round trip: ${ms} ms\nUp for: ${h} h ${m} min`
+  );
+});
+
 bot.command("digest", (ctx) => ctx.reply(buildDigest()));
 
 startDigest((text) => bot.telegram.sendMessage(OwnerId, text), {
