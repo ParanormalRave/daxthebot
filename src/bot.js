@@ -720,7 +720,7 @@ bot.action("real_buy_confirm", async (ctx) => {
       );
     const after = await accountSummary(ctx);
     return ctx.reply(
-      `${after.line}\n✅ Bought ${r.tokens.toFixed(2)} ${order.symbol}\nSpent: ${r.solSpent.toFixed(4)} SOL${r.approximate ? " (approx.)" : ""}\nPosition #${r.positionId}\nhttps://solscan.io/tx/${r.signature}`,
+      ...buildRealBuyCard(after.line, order, r),
     );
   } catch (err) {
     console.error("real buy confirm failed:", err.message);
@@ -1083,7 +1083,7 @@ bot.action(/^tf_(.+)$/, async (ctx) => {
     );
   } catch (err) {
     console.error("Timeframe switch failed:", err);
-    await ctx.answerCbQuery("something went wrong .... sha try again");
+    await ctx.answerCbQuery(String(err?.message || "").startsWith("Chart data busy") ? err.message : "something went wrong .... sha try again");
   }
 });
 
@@ -1261,14 +1261,12 @@ async function handleTradingInput(ctx) {
       ).catch(() => null);
 
       const hasChartData = priceHistory && priceHistory.length > 0;
-      if (hasChartData) {
-        await setChartState(ctx.chat.id, {
-          symbol: info.symbol,
-          currentPrice: info.priceUsd,
-          priceChangeEmoji: info.priceChange24h >= 0 ? "🟢" : "🔴",
-          priceChangePercent: info.priceChange24h,
-        });
-      }
+      await setChartState(ctx.chat.id, {
+        symbol: info.symbol,
+        currentPrice: info.priceUsd,
+        priceChangeEmoji: info.priceChange24h >= 0 ? "🟢" : "🔴",
+        priceChangePercent: info.priceChange24h,
+      });
       return ctx.reply(message, {
         parse_mode: "HTML",
         link_preview_options: {
@@ -1312,4 +1310,25 @@ async function handleTradingInput(ctx) {
     console.error("handleTradingInput failed", err);
     return ctx.reply("⚠ Yikes, something went wrong please try again later");
   }
+}
+
+// Text-only card shown right after a REAL buy: same look as the paper card, with real-money buttons
+function buildRealBuyCard(accountLine, order, r) {
+  const text = [
+    esc(accountLine),
+    "",
+    `✅ <b>Bought ${esc(order.symbol)}</b> · Position #${r.positionId}`,
+    "",
+    `Amount: ${r.tokens.toLocaleString("en-US", { maximumFractionDigits: 2 })}`,
+    `Spent: ${r.solSpent.toFixed(4)} SOL${r.approximate ? " (approx.)" : ""}`,
+    `Price paid: ${fmtPrice(r.solSpent / r.tokens)} SOL per token`,
+  ].join("\n");
+  const keyboard = Markup.inlineKeyboard([
+    [Markup.button.callback("💰 Sell", `rsell_menu_${r.positionId}`), Markup.button.callback("📊 Positions", "show_positions")],
+    [
+      Markup.button.url("🔍 Solscan tx", `https://solscan.io/tx/${r.signature}`),
+      Markup.button.url("📈 DexScreener", `https://dexscreener.com/solana/${order.tokenAddress}`),
+    ],
+  ]);
+  return [text, { parse_mode: "HTML", link_preview_options: { is_disabled: true }, ...keyboard }];
 }
