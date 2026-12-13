@@ -67,6 +67,7 @@ export const HELP = {
     "Send /scanner to see the scanner's version, trades, win rate, profit, profit factor, rugs and the latest labeller summary.",
     "Scanner alerts arrive on their own when a run starts, ends or something needs attention.",
     "/digest shows a numbers-only summary: scanner, recorder, wallet recorder, watcher and the box. It also arrives on its own at 08:00, 14:00 and 20:00 Lagos.",
+    "/ping checks that Dax is awake: it answers Pong with the Telegram round trip in ms and how long Dax has been up. No answer means Dax is not listening.",
   ],
   chat: [
     "💬 /chat and /menu: modes",
@@ -80,6 +81,7 @@ export const HELP = {
 // Other names people may type: /help stopreal shows the same page as /help enablereal
 const ALIASES = {
   digest: "scanner",
+  ping: "scanner",
   stopreal: "enablereal",
   balance: "account",
   menu: "chat",
@@ -104,6 +106,7 @@ export function helpText(topic) {
     "/wallet: your Solana wallet · /withdraw: send SOL out",
     "/enablereal · /stopreal: real-money switch",
     "/scanner: paper scanner status · /digest: numbers summary",
+    "/ping: is Dax awake? Shows the reply time",
     "/chat · /menu · /reset · /myid",
     "",
     "For step-by-step help on one command, send /help and its name, e.g. /help sell",
@@ -121,6 +124,7 @@ export const BOT_COMMANDS = [
   { command: "wallet", description: "Your Solana wallet" },
   { command: "withdraw", description: "Send SOL out: /withdraw <address> <amount|all>" },
   { command: "scanner", description: "Paper scanner status" },
+  { command: "ping", description: "Is Dax awake? Reply time in ms" },
   { command: "chat", description: "Chat mode" },
   { command: "menu", description: "Mode buttons" },
   {
