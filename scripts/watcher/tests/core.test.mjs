@@ -98,3 +98,20 @@ test('token amounts from jsonParsed values; a closed account reads as 0', () => 
   assert.equal(tokenAmount(null), 0);
   assert.equal(tokenAmount({ data: 'raw' }), null);
 });
+
+test('non-SOL pair (e.g. PUMP or WBTC quote) is watched; dollar estimate only when drained', () => {
+  const PUMP = 'pumpCmXqMfrsAkQ5r49WcJnRayYRqmXz6ae8H7H9Dfn';
+  const r = { markets: [{ pubkey: PAIR, mintA: MINT, mintB: PUMP, liquidityA: 'BaseVault', liquidityB: 'PumpVault' }] };
+  const a = accountsToWatch(r, pos);
+  assert.equal(a.quoteVault, 'PumpVault');
+  assert.equal(a.baseVault, 'BaseVault');
+  assert.equal(a.quoteMint, PUMP);
+  const w = new PositionWatch(pos, a);
+  w.update('PumpVault', 1000, 1);
+  w.update('BaseVault', 1_000_000, 1);
+  const s = w.update('PumpVault', 100, 2);
+  assert.equal(s.kind, 'LIQ_DROP');
+  assert.equal(s.exitReturn, null);
+  assert.equal(w.update('PumpVault', 0, 3), null);
+  assert.equal(w.exitReturn(), -1);
+});

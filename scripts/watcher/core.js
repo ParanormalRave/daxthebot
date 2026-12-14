@@ -67,8 +67,12 @@ export function accountsToWatch(report, { mint, pairAddress }, opts = DEFAULTS) 
   if (!market) return null;
   let quoteVault = null;
   let baseVault = null;
-  if (mintOf(market.mintA) === WSOL && mintOf(market.mintB) === mint) { quoteVault = vaultOf(market, 'A', WSOL); baseVault = vaultOf(market, 'B', mint); }
-  else if (mintOf(market.mintB) === WSOL && mintOf(market.mintA) === mint) { quoteVault = vaultOf(market, 'B', WSOL); baseVault = vaultOf(market, 'A', mint); }
+    // The quote side is whatever the coin is paired with: usually WSOL, sometimes PUMP, WBTC or another coin
+  const mintA = mintOf(market.mintA);
+  const mintB = mintOf(market.mintB);
+  let quoteMint = null;
+  if (mintB === mint && mintA) { quoteMint = mintA; quoteVault = vaultOf(market, 'A', mintA); baseVault = vaultOf(market, 'B', mint); }
+  else if (mintA === mint && mintB) { quoteMint = mintB; quoteVault = vaultOf(market, 'B', mintB); baseVault = vaultOf(market, 'A', mint); }
   if (!quoteVault || !baseVault) return null;
 
   const skip = new Set([quoteVault, baseVault, pairAddress, market.pubkey].filter((x) => typeof x === 'string'));
@@ -85,7 +89,7 @@ export function accountsToWatch(report, { mint, pairAddress }, opts = DEFAULTS) 
     if (creator && h.owner === creator) { creatorAccount = h.address; continue; }
     if (Number(h.pct) >= opts.minHolderPct && big.length < opts.maxHolders) big.push(h.address);
   }
-  return { quoteVault, baseVault, creator, creatorAccount, holders: big };
+  return { quoteVault, baseVault, quoteMint, creator, creatorAccount, holders: big };
 }
 
 // Tracks one position's accounts and raises the first warning sign
@@ -112,6 +116,8 @@ export class PositionWatch {
   exitReturn() {
     const q = this.amount.get(this.a.quoteVault);
     const b = this.amount.get(this.a.baseVault);
+        // The dollar estimate below assumes a SOL pool; for other pairs only report a fully drained pool
+    if (this.a.quoteMint && this.a.quoteMint !== WSOL) return q === 0 ? -1 : null;
     if (!(q > 0) || !(b > 0) || !(this.p.fillPrice > 0) || !(this.p.costBasisUsd > 0) || !(this.p.solPriceUsd > 0)) return q === 0 ? -1 : null;
     const tokens = this.p.costBasisUsd / this.p.fillPrice;
     const solOut = (q * tokens) / (b + tokens);       // constant-product pool, fees ignored
